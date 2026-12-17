@@ -30,19 +30,19 @@ export const CASTLE_CELL = [14, 9];
 export const TOWERS = {
   archer: {
     name: 'Rune Archer', cost: 50, range: 150, damage: 12, rate: 700,
-    proj: 'proj-arrow2', projSpeed: 420, aoe: 0,
+    proj: 'proj-arrow', projSpeed: 420, aoe: 0,
     upgradeCost: [75, 125], damageMult: [1, 1.7, 2.6],
     desc: 'Fast, cheap, long range',
   },
   crystal: {
     name: 'Crystal Mage', cost: 75, range: 130, damage: 20, rate: 1100,
-    proj: 'proj-crystal-bolt', projSpeed: 340, aoe: 0,
+    proj: 'proj-crystal', projSpeed: 340, aoe: 0,
     upgradeCost: [100, 160], damageMult: [1, 1.7, 2.6],
     desc: 'Heavy magic bolts',
   },
   cannon: {
     name: 'Energy Cannon', cost: 100, range: 110, damage: 35, rate: 1800,
-    proj: 'fx-blast2', projSpeed: 300, aoe: 60,
+    proj: 'proj-cannonball', projSpeed: 300, aoe: 60,
     upgradeCost: [130, 200], damageMult: [1, 1.7, 2.6],
     desc: 'Slow, splash damage',
   },
@@ -52,20 +52,20 @@ export const ENEMIES = {
   goblin: {
     name: 'Armored Goblin', hp: 40, speed: 55, gold: 8, lives: 1,
     frames: 8, framePrefix: 'goblin-walk-',
-    sideFrames: 6, sidePrefix: 'goblin-side-',
-    backFrames: 6, backPrefix: 'goblin-back-',
+    sideFrames: 8, sidePrefix: 'goblin-side-',
+    displaySize: 64, stepLength: 13,
   },
   skeleton: {
     name: 'Rune Skeleton', hp: 25, speed: 95, gold: 10, lives: 1,
     frames: 8, framePrefix: 'skeleton-walk-',
-    sideFrames: 6, sidePrefix: 'skeleton-side-',
-    backFrames: 6, backPrefix: 'skeleton-back-',
+    sideFrames: 8, sidePrefix: 'skeleton-side-',
+    displaySize: 68, stepLength: 15,
   },
   orc: {
     name: 'Clockwork Orc Golem', hp: 180, speed: 32, gold: 25, lives: 2,
-    frames: 4, framePrefix: 'orc-walk-',
-    sideFrames: 6, sidePrefix: 'orc-side-',
-    backFrames: 6, backPrefix: 'orc-back-',
+    frames: 8, framePrefix: 'orc-walk-',
+    sideFrames: 8, sidePrefix: 'orc-side-',
+    displaySize: 78, stepLength: 11,
   },
 };
 
