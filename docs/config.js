@@ -27,6 +27,25 @@ export const PATH_CELLS = [
 export const SPAWN_CELL = [-1, 1];
 export const CASTLE_CELL = [14, 9];
 
+// Enemy walk line in board pixels (960x640, origin at the board's
+// top-left), tuned to the centre of the painted cobble path in
+// assets/map-bg.jpg: cave mouth -> top run -> down -> middle run ->
+// down -> lower run -> down -> castle gate. PATH_CELLS above still
+// governs which grid cells are buildable.
+export const PATH_WAYPOINTS = [
+  [75, 112], [130, 124], [690, 124], [722, 150], [722, 270],
+  [695, 297], [235, 297], [205, 325], [205, 438], [232, 466],
+  [672, 466], [703, 493], [703, 590], [730, 620], [825, 618],
+];
+
+// Cells the painted scenery occupies (cave rocks, castle, and the
+// final path bend, which the painting places one column left of the
+// logical path) — not buildable, on top of PATH_CELLS.
+export const SCENERY_CELLS = [
+  [0, 0], [1, 0], [0, 2],
+  [13, 7], [14, 7], [11, 8], [12, 8], [13, 8], [14, 8], [11, 9],
+];
+
 export const TOWERS = {
   archer: {
     name: 'Rune Archer', cost: 50, range: 150, damage: 12, rate: 700,
@@ -53,19 +72,19 @@ export const ENEMIES = {
     name: 'Armored Goblin', hp: 40, speed: 55, gold: 8, lives: 1,
     frames: 8, framePrefix: 'goblin-walk-',
     sideFrames: 8, sidePrefix: 'goblin-side-',
-    displaySize: 64, stepLength: 13,
+    displaySize: 56, stepLength: 13,
   },
   skeleton: {
     name: 'Rune Skeleton', hp: 25, speed: 95, gold: 10, lives: 1,
     frames: 8, framePrefix: 'skeleton-walk-',
     sideFrames: 8, sidePrefix: 'skeleton-side-',
-    displaySize: 68, stepLength: 15,
+    displaySize: 60, stepLength: 15,
   },
   orc: {
     name: 'Clockwork Orc Golem', hp: 180, speed: 32, gold: 25, lives: 2,
     frames: 8, framePrefix: 'orc-walk-',
     sideFrames: 8, sidePrefix: 'orc-side-',
-    displaySize: 78, stepLength: 11,
+    displaySize: 70, stepLength: 11,
   },
 };
 

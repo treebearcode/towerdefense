@@ -5,7 +5,7 @@
 
 import {
   TILE, COLS, ROWS, WIDTH, HEIGHT, START_GOLD, START_LIVES, TOTAL_WAVES,
-  PATH_CELLS, SPAWN_CELL, CASTLE_CELL, TOWERS, ENEMIES, WAVES,
+  PATH_CELLS, PATH_WAYPOINTS, SCENERY_CELLS, CASTLE_CELL, TOWERS, ENEMIES, WAVES,
   SPAWN_INTERVAL_MS, WAVE_CLEAR_BONUS,
 } from './config.js';
 
@@ -17,21 +17,17 @@ const INK = '#43331f';
 const MUTED = '#7a6748';
 
 const pathSet = new Set(PATH_CELLS.map(([c, r]) => `${c},${r}`));
+const scenerySet = new Set(SCENERY_CELLS.map(([c, r]) => `${c},${r}`));
 const isPath = (c, r) => pathSet.has(`${c},${r}`);
 const isCastle = (c, r) => c === CASTLE_CELL[0] && r === CASTLE_CELL[1];
 const cellCenter = (c, r) => ({ x: c * TILE + TILE / 2, y: HUD_H + r * TILE + TILE / 2 });
-const waypoints = [SPAWN_CELL, ...PATH_CELLS].map(([c, r]) => cellCenter(c, r));
+const waypoints = PATH_WAYPOINTS.map(([x, y]) => ({ x, y: HUD_H + y }));
 
 const ALL_IMAGES = [
   ...['archer', 'crystal', 'cannon'].flatMap((t) =>
     [1, 2, 3].flatMap((l) => [`${t}-l${l}-idle`, `${t}-l${l}-fire`])),
   ...['goblin', 'skeleton', 'orc'].flatMap((t) =>
     [1, 2, 3, 4, 5, 6, 7, 8].flatMap((n) => [`${t}-walk-${n}`, `${t}-side-${n}`])),
-  'tile-path-h', 'tile-path-v', 'tile-path-corner',
-  'tile-spawn', 'tile-grass', 'tile-grass-flowers',
-  'ground-tree', 'ground-rocks', 'ground-mushrooms',
-  'ground-pond', 'ground-signpost', 'ground-bushes',
-  'castle-idle', 'castle-damaged',
   'proj-arrow', 'proj-crystal', 'proj-cannonball', 'coin',
   'ui-hud-bar', 'ui-shop-card', 'ui-btn-green', 'ui-btn-gold',
   'ui-btn-small-blue', 'ui-btn-small-gold',
@@ -74,6 +70,7 @@ function preload() {
   for (const key of ALL_IMAGES) {
     this.load.image(key, `assets/${key}.png`);
   }
+  this.load.image('map-bg', 'assets/map-bg.jpg');
 }
 
 let gold, lives, wave, waveActive, spawnQueue, spawnTimer;
@@ -81,7 +78,7 @@ let enemies, towers, projectiles, selectedShop, selectedTower, ghost, rangeCircl
 let hudGold, hudLives, hudWave, infoText, startBtn, upgradeBtn, speedBtn;
 let pauseBtn, cardHighlights, cardParts, waveBannerImg, waveBannerText;
 let tipBg, tipName, tipDesc, tipStats;
-let castleSprite, paused, speedMult, gameOver;
+let cellHighlight, paused, speedMult, gameOver;
 
 function create() {
   gold = START_GOLD; lives = START_LIVES; wave = 0;
@@ -106,12 +103,20 @@ function create() {
   ghost.setOrigin(0.5, 0.68);
   rangeCircle = this.add.circle(0, 0, 150, 0x5b8c5a, 0.10)
     .setStrokeStyle(2, 0x5b8c5a, 0.75).setVisible(false).setDepth(89);
+  // Build-cell highlight, shown only while placing (no permanent grid).
+  cellHighlight = this.add.rectangle(0, 0, TILE - 4, TILE - 4, 0xffffff, 0.18)
+    .setStrokeStyle(2, 0xffffff, 0.8).setVisible(false).setDepth(88);
 
   this.input.on('pointermove', (p) => {
     if (!selectedShop) return;
     const cell = pointerCell(p);
-    if (!cell) { ghost.setVisible(false); rangeCircle.setVisible(false); return; }
+    if (!cell) {
+      ghost.setVisible(false); rangeCircle.setVisible(false);
+      cellHighlight.setVisible(false); return;
+    }
     const { x, y } = cellCenter(cell.c, cell.r);
+    cellHighlight.setPosition(x, y).setVisible(true)
+      .setFillStyle(buildable(cell.c, cell.r) ? 0xffffff : 0xff5555, 0.18);
     ghost.setPosition(x, y).setVisible(true);
     ghost.setTint(buildable(cell.c, cell.r) ? 0xffffff : 0xff8888);
     rangeCircle.setPosition(x, y).setRadius(TOWERS[selectedShop].range).setVisible(true);
@@ -136,6 +141,7 @@ function create() {
   this.input.keyboard.on('keydown-ESC', () => {
     selectedShop = null; selectTower(null); updateCardHighlights(); hideShopTip();
     ghost.setVisible(false); rangeCircle.setVisible(false);
+    cellHighlight.setVisible(false);
   });
   updateHud();
 }
@@ -148,65 +154,14 @@ function pointerCell(p) {
 }
 
 function buildable(c, r) {
-  return !isPath(c, r) && !isCastle(c, r);
-}
-
-// Which sides of a path cell the path enters/leaves through. The spawn
-// cave west of (0,1) and the castle east of (13,9) count as connections
-// so the end tiles orient correctly.
-function pathConnections(c, r) {
-  const dirs = [];
-  if (isPath(c, r - 1)) dirs.push('N');
-  if (isPath(c + 1, r) || isCastle(c + 1, r)) dirs.push('E');
-  if (isPath(c, r + 1)) dirs.push('S');
-  if (isPath(c - 1, r) || (c === 0 && r === SPAWN_CELL[1])) dirs.push('W');
-  return dirs.join('');
+  return !isPath(c, r) && !isCastle(c, r) && !scenerySet.has(`${c},${r}`);
 }
 
 function drawMap(scene) {
-  scene.add.rectangle(0, HUD_H, WIDTH, HEIGHT, 0x8fae6b).setOrigin(0).setDepth(0);
-
-  // Ground: calm paper grass, a few flower tiles, and a sparse scatter
-  // of feature tiles. Everything off-path is grass-based so buildable
-  // tiles never read as path. Flips break up the repetition.
-  const features = ['ground-tree', 'ground-rocks', 'ground-mushrooms',
-    'ground-pond', 'ground-signpost', 'ground-bushes'];
-  for (let r = 0; r < ROWS; r++) {
-    for (let c = 0; c < COLS; c++) {
-      if (isPath(c, r) && !isCastle(c, r)) continue;
-      const { x, y } = cellCenter(c, r);
-      const hash = c * 13 + r * 7 + ((c * r) % 5);
-      let key = 'tile-grass';
-      if (hash % 23 === 0) key = features[(c + r) % features.length];
-      else if (hash % 5 === 0) key = 'tile-grass-flowers';
-      scene.add.image(x, y, key).setDisplaySize(TILE + 1, TILE + 1)
-        .setFlipX(hash % 2 === 0).setFlipY(hash % 3 === 0).setDepth(1);
-    }
-  }
-
-  // Path: paper cobble tiles with grass borders, oriented by their
-  // connections. The corner tile as drawn joins north and east.
-  const cornerAngle = { NE: 0, ES: 90, SW: 180, NW: 270 };
-  for (const [c, r] of PATH_CELLS) {
-    if (isCastle(c, r)) continue;
-    const { x, y } = cellCenter(c, r);
-    if (c === 0 && r === SPAWN_CELL[1]) {
-      scene.add.image(x, y, 'tile-spawn').setDisplaySize(TILE + 1, TILE + 1).setDepth(2);
-      continue;
-    }
-    const conn = pathConnections(c, r);
-    let key = 'tile-path-h';
-    let angle = 0;
-    if (conn === 'NS') key = 'tile-path-v';
-    else if (cornerAngle[conn] !== undefined) { key = 'tile-path-corner'; angle = cornerAngle[conn]; }
-    scene.add.image(x, y, key).setDisplaySize(TILE + 1, TILE + 1).setAngle(angle).setDepth(2);
-  }
-
-  // Castle, fully inside its tile, with a soft contact shadow.
-  const castle = cellCenter(CASTLE_CELL[0], CASTLE_CELL[1]);
-  scene.add.ellipse(castle.x, castle.y + 27, 58, 15, 0x2f4423, 0.30).setDepth(3);
-  castleSprite = scene.add.image(castle.x, castle.y, 'castle-idle')
-    .setDisplaySize(80, 80).setOrigin(0.5, 0.62).setDepth(10 + CASTLE_CELL[1]);
+  // One continuous painted paper diorama: grass field, cobble path
+  // ribbon, cave and castle in a single image (no per-tile terrain).
+  scene.add.image(0, HUD_H, 'map-bg').setOrigin(0)
+    .setDisplaySize(WIDTH, HEIGHT).setDepth(0);
 }
 
 function drawHud(scene) {
@@ -330,6 +285,7 @@ function drawShop(scene) {
       } else {
         ghost.setVisible(false);
         rangeCircle.setVisible(false);
+        cellHighlight.setVisible(false);
         setInfo('');
       }
     });
@@ -501,11 +457,12 @@ function spawnEnemy(scene, type) {
   const hp = Math.round(def.hp * hpScale);
   const start = waypoints[0];
   const size = def.displaySize;
-  const shadow = scene.add.ellipse(start.x, start.y + size * 0.26, size * 0.62, 12, 0x2f4423, 0.28);
+  const shadow = scene.add.ellipse(start.x, start.y + size * 0.26, size * 0.72, 14, 0x24351c, 0.40);
   const sprite = scene.add.sprite(start.x, start.y, `${def.sidePrefix}1`)
     .setDisplaySize(size, size).setOrigin(0.5, 0.72);
-  const hpBg = scene.add.rectangle(start.x, start.y - size * 0.80, 36, 7, 0x43331f, 0.85);
-  const hpFg = scene.add.rectangle(start.x, start.y - size * 0.80, 34, 5, 0x69b455);
+  const hpW = Math.round(size * 0.55);
+  const hpBg = scene.add.rectangle(start.x, start.y - size * 0.72 - 6, hpW + 2, 7, 0x43331f, 0.85);
+  const hpFg = scene.add.rectangle(start.x, start.y - size * 0.72 - 6, hpW, 5, 0x69b455);
   enemies.push({
     type, def, sprite, shadow, hpBg, hpFg, hp, maxHp: hp,
     speed: def.speed, gold: def.gold, lives: def.lives,
@@ -544,10 +501,11 @@ function renderEnemy(e) {
   e.sprite.setPosition(e.x, e.y + WADDLE_BOB[step])
     .setAngle(WADDLE_TILT[step]).setDepth(depth);
   e.shadow.setPosition(e.x, e.y + size * 0.26).setDepth(depth - 1);
-  const hpY = e.y - size * 0.80;
+  const hpY = e.y - size * 0.72 - 6;
+  const hpW = Math.round(size * 0.55);
   e.hpBg.setPosition(e.x, hpY).setDepth(120);
-  const w = 34 * Math.max(0, e.hp / e.maxHp);
-  e.hpFg.setPosition(e.x - (34 - w) / 2, hpY).setDisplaySize(w, 5).setDepth(121);
+  const w = hpW * Math.max(0, e.hp / e.maxHp);
+  e.hpFg.setPosition(e.x - (hpW - w) / 2, hpY).setDisplaySize(w, 5).setDepth(121);
 }
 
 function destroyEnemy(e) {
@@ -640,13 +598,12 @@ function update(time, delta) {
         e.dead = true;
         lives -= e.lives;
         destroyEnemy(e);
-        const castle = cellCenter(CASTLE_CELL[0], CASTLE_CELL[1]);
-        spawnFx(this, castle.x, castle.y - 16, 'fx-heart', 44);
-        this.tweens.add({
-          targets: castleSprite, x: castle.x - 3, duration: 45, yoyo: true, repeat: 3,
-          onComplete: () => castleSprite.setX(castle.x),
-        });
-        if (lives <= 10) castleSprite.setTexture('castle-damaged');
+        // Castle is painted into the map; a leak shakes the board and
+        // bursts at the gate instead of swapping a castle sprite.
+        const gate = waypoints[waypoints.length - 1];
+        spawnFx(this, gate.x, gate.y - 24, 'fx-heart', 44);
+        spawnFx(this, gate.x, gate.y - 10, 'fx-explosion', 52);
+        this.cameras.main.shake(140, 0.004);
         if (lives <= 0) { lives = 0; endGame(this, false); }
         updateHud();
         continue;
@@ -720,8 +677,8 @@ function update(time, delta) {
     if (wave >= TOTAL_WAVES) {
       endGame(this, true);
     } else {
-      const castle = cellCenter(CASTLE_CELL[0], CASTLE_CELL[1]);
-      spawnFx(this, castle.x, castle.y - 30, 'fx-heal', 40);
+      const gate = waypoints[waypoints.length - 1];
+      spawnFx(this, gate.x, gate.y - 44, 'fx-heal', 40);
       setInfo(`Wave ${wave} cleared! +$${WAVE_CLEAR_BONUS} bonus. Start wave ${wave + 1} when ready.`);
       if (!selectedTower || selectedTower.level >= 3) startBtn.setVisible(true);
     }

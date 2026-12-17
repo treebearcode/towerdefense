@@ -45,6 +45,11 @@ Play it: https://treebearcode.github.io/towerdefense/
   8-frame enemy sheets re-cut at one consistent scale with feet
   aligned, contact shadows, stop-motion waddle, and a rebuilt HUD/shop
   with no squashed panels or empty space.
+- Continuous map (Dec 2026): per-tile terrain replaced by one painted
+  paper-diorama background — a single cobble ribbon from cave to
+  castle, enemy waypoints tuned to its centreline, build grid kept
+  underneath with a hover highlight. HP bars tightened to heads,
+  contact shadows strengthened, enemies slightly smaller.
 
 ## Run locally
 
