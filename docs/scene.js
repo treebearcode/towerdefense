@@ -126,16 +126,17 @@ function preload() {
   this.load.image(MAP.backgroundKey, MAP.backgroundPath);
 }
 
-let gold, lives, wave, waveActive, spawnQueue, spawnTimer;
+let gold, lives, wave, waveActive, spawnQueue, spawnTimer, kills;
 let enemies, towers, projectiles, selectedShop, selectedTower, ghost, rangeCircle;
 let hudGold, hudLives, hudWave, startBtn, speedBtn;
 let pauseBtn, cardHighlights, cardParts, waveBannerImg, waveBannerText;
-let tipPanel, infoPanel, infoMsg = '', sceneRef = null;
+let tipPanel, infoPanel, infoMsg = '', sceneRef = null, pauseMenu;
 let cellHighlight, ghostClearing, fineGrid, paused, speedMult, gameOver;
 
 function create() {
   sceneRef = this;
-  gold = START_GOLD; lives = START_LIVES; wave = 0;
+  gold = START_GOLD; lives = START_LIVES; wave = 0; kills = 0;
+  infoMsg = '';
   waveActive = false; spawnQueue = []; spawnTimer = 0;
   enemies = []; towers = []; projectiles = [];
   occupancy = new Array(COLS * ROWS).fill(null);
@@ -145,6 +146,9 @@ function create() {
   drawMap(this);
   drawHud(this);
   drawShop(this);
+  // Pause menu overlay (built on open by refreshPauseMenu), hidden
+  // until paused. The board stays visible behind its translucent dim.
+  pauseMenu = this.add.container(0, 0).setVisible(false).setDepth(400);
 
   // Wave-start banner, hidden until a wave starts.
   waveBannerImg = this.add.image(WIDTH / 2, HUD_H + 96, 'ui-banner')
@@ -166,7 +170,7 @@ function create() {
     .setStrokeStyle(2, 0xffffff, 0.8).setVisible(false).setDepth(88);
 
   this.input.on('pointermove', (p) => {
-    if (!selectedShop) return;
+    if (!selectedShop || paused) return;
     const fp = pointerFootprint(p);
     if (!fp) {
       ghost.setVisible(false); rangeCircle.setVisible(false);
@@ -202,6 +206,7 @@ function create() {
   this.input.keyboard.on('keydown-SPACE', () => startWave(this));
   this.input.keyboard.on('keydown-P', () => togglePause(this));
   this.input.keyboard.on('keydown-ESC', () => {
+    if (paused) { togglePause(this); return; }
     selectedShop = null; selectTower(null); updateCardHighlights(); hideShopTip();
     ghost.setVisible(false); rangeCircle.setVisible(false);
     cellHighlight.setVisible(false); ghostClearing.setVisible(false);
@@ -244,29 +249,43 @@ function drawMap(scene) {
   }
 }
 
-// Opaque torn-edge paper clearing drawn under a placed tower, over
-// the painted scenery, so a tower built on a painted tree/rock reads
-// as sitting on a cleared diorama spot instead of pasted over it with
-// scenery showing underneath. Layered irregular discs in map-grass
-// colours: darker rim, main fill, lighter inner patch. The wobble is
-// seeded per cell so neighbouring clearings are not identical stamps.
+// Opaque torn-paper patch under a placed tower, covering the tower's
+// whole 2x2 footprint (64x64) over the painted scenery, so a tower
+// built on a painted tree/rock reads as set into a ripped-out piece
+// of the diorama instead of pasted over it with canopy showing
+// underneath. Layered torn squares in map-grass colours: darker rim,
+// main fill, lighter worn centre. Edge jitter is seeded per placement
+// so neighbouring patches are not identical stamps.
 function drawClearingShape(g, seed) {
-  const disc = (rx, ry, dy, color, alpha, wobbleSeed) => {
+  let s = Math.floor(seed * 1000) + 12345;
+  const rand = () => {
+    s = (s * 1103515245 + 12345) & 0x7fffffff;
+    return s / 0x7fffffff;
+  };
+  // Torn square: points walked around the perimeter of a half-size
+  // square, each jittered in/out so the edge reads hand-ripped.
+  const patch = (half, dy, color, alpha, jitter) => {
     const pts = [];
-    const n = 26;
-    for (let i = 0; i < n; i++) {
-      const a = (i / n) * Math.PI * 2;
-      const w = 1 + 0.07 * Math.sin(a * 3 + wobbleSeed)
-        + 0.05 * Math.sin(a * 7 + wobbleSeed * 2.3)
-        + 0.03 * Math.sin(a * 11 + wobbleSeed * 4.1);
-      pts.push({ x: Math.cos(a) * rx * w, y: dy + Math.sin(a) * ry * w });
-    }
+    const per = 7; // points per edge
+    const edge = (x0, y0, x1, y1) => {
+      for (let i = 0; i < per; i++) {
+        const t = i / per;
+        pts.push({
+          x: x0 + (x1 - x0) * t + (rand() - 0.5) * jitter,
+          y: dy + y0 + (y1 - y0) * t + (rand() - 0.5) * jitter,
+        });
+      }
+    };
+    edge(-half, -half, half, -half);
+    edge(half, -half, half, half);
+    edge(half, half, -half, half);
+    edge(-half, half, -half, -half);
     g.fillStyle(color, alpha).fillPoints(pts, true);
   };
-  disc(31, 29, 3, 0x5c7038, 1, seed);        // darker rim / paper edge
-  disc(30, 28, 0, 0x93a45f, 1, seed + 1.7);  // main cleared grass
-  disc(21, 18, 2, 0xa3b26e, 0.85, seed + 3.9); // lighter worn centre
-  disc(11, 8, 6, 0x8a9a58, 0.7, seed + 6.2);   // small darker patch
+  patch(FOOT_PX / 2 + 2, 3, 0x5c7038, 1, 5);      // darker rim / paper edge
+  patch(FOOT_PX / 2, 0, 0x93a45f, 1, 5);          // main cleared grass
+  patch(FOOT_PX / 2 - 9, 2, 0xa3b26e, 0.85, 6);   // lighter worn centre
+  patch(13, 8, 0x8a9a58, 0.7, 5);                 // small darker patch
 }
 
 function makeClearing(scene, fc, fr) {
@@ -337,19 +356,15 @@ function drawHud(scene) {
 
   // Round pause/play and speed buttons; the sprites carry their own
   // symbols, the speed number is drawn on its button.
-  pauseBtn = scene.add.image(806, HUD_H / 2, 'ui-btn-pause').setDisplaySize(42, 42)
+  pauseBtn = scene.add.image(830, HUD_H / 2, 'ui-btn-pause').setDisplaySize(42, 42)
     .setDepth(101).setInteractive({ useHandCursor: true })
     .on('pointerdown', () => togglePause(scene));
-  scene.add.image(864, HUD_H / 2, 'ui-btn-small-blue').setDisplaySize(46, 46)
+  scene.add.image(888, HUD_H / 2, 'ui-btn-small-blue').setDisplaySize(46, 46)
     .setDepth(101).setInteractive({ useHandCursor: true })
-    .on('pointerdown', () => {
-      speedMult = speedMult === 1 ? 2 : 1;
-      speedBtn.setText(`${speedMult}x`);
-    });
-  speedBtn = scene.add.text(864, HUD_H / 2, '1x', {
+    .on('pointerdown', () => cycleSpeed(scene));
+  speedBtn = scene.add.text(888, HUD_H / 2, '1x', {
     fontSize: '16px', fontStyle: 'bold', color: INK,
   }).setOrigin(0.5).setDepth(102);
-  scene.add.image(924, HUD_H / 2, 'ui-icon-star').setDisplaySize(34, 32).setDepth(101);
 }
 
 // A sprite-backed button at the sprite's natural aspect: background
@@ -407,9 +422,10 @@ function drawShop(scene) {
       fontSize: '17px', fontStyle: 'bold', color: INK,
     }).setOrigin(0, 0.5).setDepth(103);
     cardParts[type] = [frame, icon, coinIcon, cost];
-    frame.on('pointerover', () => showShopTip(type, cx, shopY));
+    frame.on('pointerover', () => { if (!paused) showShopTip(type, cx, shopY); });
     frame.on('pointerout', () => hideShopTip());
     frame.on('pointerdown', () => {
+      if (paused || gameOver) return;
       hideShopTip();
       selectedShop = selectedShop === type ? null : type;
       selectTower(null);
@@ -460,103 +476,139 @@ function showShopTip(type, cx, shopY) {
   if (def.aoe > 0) rows.push(['fx-explosion', 'Splash', `${def.aoe} radius`]);
   rows.push(['ui-icon-coin', 'Cost', `$${def.cost}`]);
   const w = 284;
-  const h = 96 + rows.length * 30;
+  // Measured layout: create the text first, read its actual wrapped
+  // height, and stack each block below the previous one. The old
+  // fixed offsets assumed a 2-line description, so the crystal/cannon
+  // 3rd line landed behind the first stat row's icon box.
+  const name = sceneRef.add.text(16, 12, def.name, {
+    fontSize: '19px', fontStyle: 'bold', color: INK,
+  });
+  const role = sceneRef.add.text(16, 12 + name.height + 4, def.role, {
+    fontSize: '14px', fontStyle: 'bold', color: '#8a6d1f',
+    wordWrap: { width: w - 32 },
+  });
+  const desc = sceneRef.add.text(16, role.y + role.height + 4, def.desc, {
+    fontSize: '12.5px', color: '#5d4a2a', wordWrap: { width: w - 32 },
+  });
+  const firstRowY = desc.y + desc.height + 18;
+  const h = firstRowY + (rows.length - 1) * 30 + 28;
   tipPanel.removeAll(true);
   tipPanel.add(panelGraphics(sceneRef, w, h));
-  tipPanel.add(sceneRef.add.text(16, 12, def.name, {
-    fontSize: '19px', fontStyle: 'bold', color: INK,
-  }));
-  tipPanel.add(sceneRef.add.text(16, 38, def.role, {
-    fontSize: '14px', fontStyle: 'bold', color: '#8a6d1f',
-  }));
-  tipPanel.add(sceneRef.add.text(16, 58, def.desc, {
-    fontSize: '12.5px', color: '#5d4a2a', wordWrap: { width: w - 32 },
-  }));
+  tipPanel.add([name, role, desc]);
   rows.forEach(([icon, label, value], i) => {
-    statRow(sceneRef, 16, 104 + i * 30, icon, label, value)
+    statRow(sceneRef, 16, firstRowY + i * 30, icon, label, value)
       .forEach((o) => tipPanel.add(o));
   });
   const x = Math.max(8, Math.min(WIDTH - w - 8, cx - w / 2));
-  tipPanel.setPosition(x, shopY - h - 10).setVisible(true);
+  const y = Math.max(HUD_H + 8, shopY - h - 10);
+  tipPanel.setPosition(x, y).setVisible(true);
 }
 
 function hideShopTip() {
   if (tipPanel) tipPanel.setVisible(false);
 }
 
+// Code-drawn panel button (upgrade / sell / pause menu): rounded
+// rect, optional icon, centred label, invisible hit area on top.
+function panelButton(scene, x, y, w, h, label, fill, enabled, onTap, iconKey) {
+  const parts = [];
+  const g = scene.add.graphics();
+  g.fillStyle(enabled ? fill : 0xb8a888, 1).fillRoundedRect(x, y, w, h, 8);
+  g.lineStyle(2, 0x8a6d3b, 1).strokeRoundedRect(x, y, w, h, 8);
+  parts.push(g);
+  if (iconKey) {
+    parts.push(scene.add.image(x + 24, y + h / 2, iconKey)
+      .setDisplaySize(24, 24).setAlpha(enabled ? 1 : 0.5));
+  }
+  parts.push(scene.add.text(x + w / 2 + (iconKey ? 12 : 0), y + h / 2, label, {
+    fontSize: '15px', fontStyle: 'bold', color: INK,
+  }).setOrigin(0.5).setAlpha(enabled ? 1 : 0.55));
+  const hit = scene.add.rectangle(x + w / 2, y + h / 2, w, h, 0xffffff, 0)
+    .setInteractive({ useHandCursor: true });
+  hit.on('pointerdown', onTap);
+  parts.push(hit);
+  return parts;
+}
+
 // Centre-bottom panel. Three states: selected placed tower (stats,
-// next-level preview, upgrade button), placing a tower, and default
-// instructions. Status messages land in the footer line.
+// next-level preview, upgrade + sell buttons), placing a tower, and
+// default instructions. Status messages land in the footer line.
+// Layout is measured: blocks stack by their actual wrapped height and
+// the panel auto-sizes, bottom-anchored in the shop bar (growing
+// upward over the board edge if a long status needs the room) — the
+// old fixed height let 2-line statuses spill past the panel bottom.
 function refreshInfoPanel() {
   if (!infoPanel || !sceneRef) return;
   const scene = sceneRef;
-  const w = 288;
-  const h = 126;
-  infoPanel.removeAll(true);
-  infoPanel.add(panelGraphics(scene, w, h));
-  const title = (text) => infoPanel.add(scene.add.text(16, 10, text, {
-    fontSize: '17px', fontStyle: 'bold', color: INK,
-  }));
-  const body = (text, y = 36) => infoPanel.add(scene.add.text(16, y, text, {
+  const w = 316;
+  const parts = [];
+  let y = 10;
+  const addText = (text, style, dy = 4) => {
+    const t = scene.add.text(16, y, text, style);
+    parts.push(t);
+    y += t.height + dy;
+    return t;
+  };
+  const titleStyle = { fontSize: '17px', fontStyle: 'bold', color: INK };
+  const bodyStyle = {
     fontSize: '13px', color: '#5d4a2a', wordWrap: { width: w - 32 },
-  }));
-  const footer = (text) => {
-    if (text) infoPanel.add(scene.add.text(16, h - 24, text, {
-      fontSize: '12px', color: MUTED, wordWrap: { width: w - 32 },
-    }));
+  };
+  const statusStyle = {
+    fontSize: '12px', color: MUTED, wordWrap: { width: w - 32 },
   };
 
   if (selectedTower) {
     const t = selectedTower;
     const def = TOWERS[t.type];
-    title(`${def.name} · Lv ${t.level}/3`);
-    infoPanel.add(scene.add.text(16, 34, def.role, {
+    addText(`${def.name} · Lv ${t.level}/3`, titleStyle, 2);
+    addText(def.role, {
       fontSize: '12.5px', fontStyle: 'bold', color: '#8a6d1f',
-    }));
+      wordWrap: { width: w - 32 },
+    }, 6);
     const dmgNow = towerDamage(def, t.level);
     const dmgText = t.level < 3
       ? `${dmgNow} → ${towerDamage(def, t.level + 1)}`
       : `${dmgNow} (max)`;
-    statRow(scene, 16, 60, 'ui-icon-swords', 'Damage', dmgText, 96)
-      .forEach((o) => infoPanel.add(o));
-    statRow(scene, 152, 60, 'ui-icon-shield', 'Range', `${def.range}`, 96)
-      .forEach((o) => infoPanel.add(o));
+    statRow(scene, 16, y + 13, 'ui-icon-swords', 'Damage', dmgText, 88)
+      .forEach((o) => parts.push(o));
+    statRow(scene, 168, y + 13, 'ui-icon-shield', 'Range', `${def.range}`, 82)
+      .forEach((o) => parts.push(o));
+    y += 34;
+    const refund = sellRefund(t);
     if (t.level < 3) {
       const cost = def.upgradeCost[t.level - 1];
-      const afford = gold >= cost;
-      const btn = scene.add.graphics();
-      btn.fillStyle(afford ? 0xd9a441 : 0xb8a888, 1)
-        .fillRoundedRect(16, 80, w - 32, 30, 8);
-      btn.lineStyle(2, 0x8a6d3b, 1).strokeRoundedRect(16, 80, w - 32, 30, 8);
-      infoPanel.add(btn);
-      infoPanel.add(scene.add.image(42, 95, 'fx-upgrade').setDisplaySize(24, 24)
-        .setAlpha(afford ? 1 : 0.5));
-      infoPanel.add(scene.add.text(w / 2 + 10, 95,
-        `Upgrade to Lv ${t.level + 1} — $${cost}`, {
-          fontSize: '15px', fontStyle: 'bold', color: INK,
-        }).setOrigin(0.5).setAlpha(afford ? 1 : 0.55));
-      const hit = scene.add.rectangle(w / 2, 95, w - 32, 30, 0xffffff, 0)
-        .setInteractive({ useHandCursor: true });
-      hit.on('pointerdown', () => upgradeSelected(scene));
-      infoPanel.add(hit);
+      panelButton(scene, 16, y, 176, 30,
+        `Upgrade Lv${t.level + 1} — $${cost}`, 0xd9a441, gold >= cost,
+        () => upgradeSelected(scene), 'fx-upgrade')
+        .forEach((o) => parts.push(o));
     } else {
-      body('Max level — this tower is fully upgraded.', 82);
+      const maxText = scene.add.text(16, y + 15, 'Max level', {
+        fontSize: '14px', fontStyle: 'bold', color: MUTED,
+      }).setOrigin(0, 0.5);
+      parts.push(maxText);
     }
-    if (infoMsg && !infoMsg.startsWith('Placing')) {
-      infoPanel.add(scene.add.text(16, h - 15, infoMsg, {
-        fontSize: '11px', color: MUTED, wordWrap: { width: w - 32 },
-      }));
-    }
+    panelButton(scene, 200, y, 100, 30,
+      `Sell +$${refund}`, 0xc9d6a3, true,
+      () => sellSelected(scene), 'ui-icon-coin')
+      .forEach((o) => parts.push(o));
+    y += 36;
+    if (infoMsg && !infoMsg.startsWith('Placing')) addText(infoMsg, statusStyle, 0);
   } else if (selectedShop) {
     const def = TOWERS[selectedShop];
-    title(`Placing ${def.name}`);
-    body(`${def.role}. Click a free grass spot to build ($${def.cost}). Esc cancels.`);
-    footer(infoMsg);
+    addText(`Placing ${def.name}`, titleStyle);
+    addText(`${def.role}. Click a free grass spot to build ($${def.cost}). Esc cancels.`, bodyStyle, 6);
+    if (infoMsg) addText(infoMsg, statusStyle, 0);
   } else {
-    title('Build & defend');
-    body('Pick a tower card, then click a grass spot. Hover a card for its role and stats. Click a placed tower to see its stats and upgrade it.');
-    footer(infoMsg);
+    addText('Build & defend', titleStyle);
+    addText('Pick a tower card, then click a grass spot. Hover a card for its role and stats. Click a placed tower to upgrade or sell it.', bodyStyle, 6);
+    if (infoMsg) addText(infoMsg, statusStyle, 0);
   }
+
+  const h = y + 10;
+  infoPanel.removeAll(true);
+  infoPanel.add(panelGraphics(scene, w, h));
+  parts.forEach((o) => infoPanel.add(o));
+  infoPanel.setPosition(358, HUD_H + HEIGHT + SHOP_H - 8 - h);
 }
 
 function updateHud() {
@@ -578,12 +630,76 @@ function setInfo(msg) {
   refreshInfoPanel();
 }
 
+// Speed cycles 1x -> 2x -> 4x; HUD button and pause menu share this
+// so the two labels never disagree.
+function cycleSpeed(scene) {
+  speedMult = speedMult === 1 ? 2 : speedMult === 2 ? 4 : 1;
+  if (speedBtn) speedBtn.setText(`${speedMult}x`);
+  if (paused) refreshPauseMenu(scene);
+}
+
 function togglePause(scene) {
   if (gameOver) return;
   paused = !paused;
   pauseBtn.setTexture(paused ? 'ui-btn-play' : 'ui-btn-pause');
-  if (paused) scene.tweens.pauseAll(); else scene.tweens.resumeAll();
+  if (paused) {
+    scene.tweens.pauseAll();
+    hideShopTip();
+    ghost.setVisible(false); rangeCircle.setVisible(false);
+    cellHighlight.setVisible(false); ghostClearing.setVisible(false);
+    refreshPauseMenu(scene);
+    pauseMenu.setVisible(true);
+  } else {
+    scene.tweens.resumeAll();
+    pauseMenu.setVisible(false);
+    if (selectedTower) selectTower(selectedTower);
+  }
   setInfo(paused ? 'Paused.' : '');
+}
+
+// Pause menu: translucent dim over the whole game so the map, towers
+// and enemies stay visible behind it, with a paper panel for Resume /
+// Restart / speed and the run stats. Rebuilt on open (and on speed
+// change) so the numbers are always current. Input behind it is
+// blocked: board clicks, shop cards and Start Wave all check `paused`.
+function refreshPauseMenu(scene) {
+  if (!pauseMenu) return;
+  pauseMenu.removeAll(true);
+  const dim = scene.add.rectangle(0, 0, WIDTH, GAME_H, 0x2f4423, 0.45)
+    .setOrigin(0).setInteractive();
+  pauseMenu.add(dim);
+  const w = 340;
+  const h = 330;
+  const x = (WIDTH - w) / 2;
+  const y = (GAME_H - h) / 2;
+  const panel = panelGraphics(scene, w, h).setPosition(x, y).setAlpha(0.97);
+  pauseMenu.add(panel);
+  const cx = WIDTH / 2;
+  pauseMenu.add(scene.add.text(cx, y + 34, 'Paused', {
+    fontSize: '30px', fontStyle: 'bold', color: INK,
+  }).setOrigin(0.5));
+  const stats = [
+    `Wave ${wave}/${TOTAL_WAVES}`,
+    `Gold $${gold} · Lives ${lives}`,
+    `Enemies defeated ${kills}`,
+    `Towers standing ${towers.length}`,
+  ];
+  stats.forEach((line, i) => {
+    pauseMenu.add(scene.add.text(cx, y + 76 + i * 24, line, {
+      fontSize: '16px', color: '#5d4a2a',
+    }).setOrigin(0.5));
+  });
+  const btnY = y + 186;
+  panelButton(scene, cx - 120, btnY, 240, 40, 'Resume', 0x9dbb6a, true,
+    () => togglePause(scene), 'ui-btn-play')
+    .forEach((o) => pauseMenu.add(o));
+  panelButton(scene, cx - 120, btnY + 52, 240, 40,
+    `Speed: ${speedMult}x`, 0xeadfc2, true,
+    () => cycleSpeed(scene))
+    .forEach((o) => pauseMenu.add(o));
+  panelButton(scene, cx - 120, btnY + 104, 240, 40, 'Restart run', 0xd9a441, true,
+    () => { scene.tweens.resumeAll(); scene.scene.restart(); })
+    .forEach((o) => pauseMenu.add(o));
 }
 
 function spawnFx(scene, x, y, key, size, tint) {
@@ -614,7 +730,7 @@ function placeTower(scene, fc, fr) {
     .setDisplaySize(size, size).setOrigin(0.5, TOWER_ORIGIN_Y).setDepth(20 + fr / 2);
   const tower = {
     type: selectedShop, level: 1, c: fc, r: fr, x, y,
-    sprite, shadow, clearing, lastShot: 0,
+    sprite, shadow, clearing, lastShot: 0, invested: def.cost,
   };
   for (let r = fr; r < fr + FOOT; r++) {
     for (let c = fc; c < fc + FOOT; c++) occupancy[r * COLS + c] = tower;
@@ -644,6 +760,7 @@ function upgradeSelected(scene) {
   const cost = def.upgradeCost[tower.level - 1];
   if (gold < cost) { setInfo(`Not enough gold to upgrade ($${cost}).`); return; }
   gold -= cost;
+  tower.invested += cost;
   tower.level += 1;
   const size = towerSize(tower.type, tower.level);
   tower.sprite.setTexture(`${tower.type}-l${tower.level}-idle`).setDisplaySize(size, size);
@@ -651,6 +768,33 @@ function upgradeSelected(scene) {
   updateHud();
   selectTower(tower);
   setInfo(`${def.name} upgraded to Lv${tower.level}.`);
+}
+
+// Sell refunds 70% of everything invested in the tower (build +
+// upgrades), so repositioning costs something but is never a trap.
+const sellRefund = (tower) => Math.floor(tower.invested * 0.7);
+
+function sellSelected(scene) {
+  if (!selectedTower || paused) return;
+  const tower = selectedTower;
+  const def = TOWERS[tower.type];
+  const refund = sellRefund(tower);
+  gold += refund;
+  for (let r = tower.r; r < tower.r + FOOT; r++) {
+    for (let c = tower.c; c < tower.c + FOOT; c++) {
+      if (occupancy[r * COLS + c] === tower) occupancy[r * COLS + c] = null;
+    }
+  }
+  towers = towers.filter((t) => t !== tower);
+  spawnFx(scene, tower.x, tower.y, 'fx-poof', 56);
+  spawnFx(scene, tower.x, tower.y - 8, 'fx-coinburst', 48);
+  tower.sprite.destroy();
+  tower.shadow.destroy();
+  tower.clearing.destroy();
+  selectedTower = null;
+  rangeCircle.setVisible(false);
+  updateHud();
+  setInfo(`${def.name} sold for $${refund}. The spot is free to rebuild.`);
 }
 
 function startWave(scene) {
@@ -748,6 +892,7 @@ function damageEnemy(scene, enemy, dmg) {
   scene.time.delayedCall(60, () => { if (!enemy.dead) enemy.sprite.clearTint(); });
   if (enemy.hp <= 0) {
     enemy.dead = true;
+    kills += 1;
     gold += enemy.gold;
     updateHud();
     spawnFx(scene, enemy.x, enemy.y, 'fx-poof', 56);
@@ -783,12 +928,26 @@ function fireTower(scene, tower, target) {
         .setDisplaySize(size, size);
     }
   });
-  const projSize = { archer: [34, 7], crystal: [32, 13], cannon: [20, 20] }[tower.type];
+  // Archer shots read flat next to crystal/cannon, so the archer
+  // gets a stronger recoil pulse (base-anchored, so it grows upward
+  // from its footprint instead of bleeding sideways) plus a visible
+  // arrow streak trailing the projectile (drawn in update()).
+  if (tower.type === 'archer') {
+    const sx = tower.sprite.scaleX;
+    const sy = tower.sprite.scaleY;
+    scene.tweens.add({
+      targets: tower.sprite, scaleX: sx * 1.24, scaleY: sy * 1.24,
+      duration: 85, yoyo: true, ease: 'Quad.easeOut',
+    });
+    spawnFx(scene, tower.x, tower.y - 30, 'fx-poof', 30, 0xffe9a8);
+  }
+  const projSize = { archer: [46, 8], crystal: [32, 13], cannon: [20, 20] }[tower.type];
   const proj = scene.add.image(tower.x, tower.y - 22, def.proj)
     .setDisplaySize(projSize[0], projSize[1]).setDepth(110);
   projectiles.push({
     img: proj, target, dmg, speed: def.projSpeed, aoe: def.aoe, type: tower.type,
     x: tower.x, y: tower.y - 22,
+    trail: tower.type === 'archer' ? scene.add.graphics().setDepth(109) : null,
   });
 }
 
@@ -865,7 +1024,10 @@ function update(time, delta) {
 
   // Projectiles home in on their target.
   for (const p of projectiles) {
-    if (!p.target || p.target.dead) { p.img.destroy(); p.done = true; continue; }
+    if (!p.target || p.target.dead) {
+      p.img.destroy(); if (p.trail) p.trail.destroy();
+      p.done = true; continue;
+    }
     const dx = p.target.x - p.x;
     const dy = (p.target.y - 12) - p.y;
     const dist = Math.hypot(dx, dy);
@@ -883,11 +1045,19 @@ function update(time, delta) {
         damageEnemy(this, p.target, p.dmg);
       }
       p.img.destroy();
+      if (p.trail) p.trail.destroy();
       p.done = true;
     } else {
       p.x += (dx / dist) * step;
       p.y += (dy / dist) * step;
       p.img.setPosition(p.x, p.y);
+      if (p.trail) {
+        const tx = p.x - (dx / dist) * 40;
+        const ty = p.y - (dy / dist) * 40;
+        p.trail.clear();
+        p.trail.lineStyle(4, 0xffe9a8, 0.55).lineBetween(tx, ty, p.x, p.y);
+        p.trail.lineStyle(2, 0xffffff, 0.9).lineBetween(tx, ty, p.x, p.y);
+      }
       // Arrow and crystal sprites point right as drawn.
       if (p.type === 'cannon') p.img.angle += 6;
       else p.img.setAngle(Math.atan2(dy, dx) * 180 / Math.PI);

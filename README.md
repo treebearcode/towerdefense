@@ -20,8 +20,12 @@ Play it: https://treebearcode.github.io/towerdefense/
 - Enemies follow the cobble path from the spawn cave to the castle.
   Each one that reaches the castle costs lives (Orc Golems cost 2).
 - Kills earn gold. Clearing a wave earns a $25 bonus.
-- Click a placed tower to see its range and upgrade it (up to Lv3).
-- P pauses, the 1x button toggles 2x speed, Esc cancels placement.
+- Click a placed tower to see its range, upgrade it (up to Lv3), or
+  sell it for 70% of everything invested in it (build + upgrades) to
+  free the spot and reposition.
+- P (or the pause button) opens a pause menu over the still-visible
+  map — Resume, Restart, speed, run stats. Esc/P resumes. The speed
+  button cycles 1x → 2x → 4x. Esc also cancels placement.
 
 ## Towers
 
@@ -33,7 +37,8 @@ Play it: https://treebearcode.github.io/towerdefense/
   against enemies bunched together on the path.
 
 Hover a shop card for role and stats; click a placed tower for its
-stats, next-level preview and upgrade button (up to Lv3).
+stats, next-level preview, upgrade button (up to Lv3) and sell button
+(70% refund of total invested).
 
 ## Build grid and maps
 
@@ -89,6 +94,16 @@ a blocked mask at cell resolution. Nothing else is map-specific.
   cave and castle; faint 64px grid always on, fine grid only while
   placing. Grid size, footprint and map (background, waypoints, mask)
   are config-driven for future maps and finer grids.
+- Playtest batch (Dec 2026): tooltip and centre info panel switched
+  to measured layout (blocks stack by actual wrapped text height, so
+  3-line descriptions and long statuses can no longer hide behind
+  stat boxes or spill past the panel); sell option (70% of build +
+  upgrades, frees the footprint); decorative HUD star removed; pause
+  menu over the dimmed-but-visible map (Resume / Restart / speed /
+  wave, gold, lives, kills, towers standing; P/Esc to resume); speed
+  cycles 1x → 2x → 4x from HUD or menu; archer shots get a stronger
+  base-anchored recoil pulse and a visible arrow streak; tower
+  clearing is now a torn-paper patch covering the whole 2×2 footprint.
 - Tower footprint fix (Dec 2026): towers base-anchored and resized
   from measured sprite content boxes (~56/60/64px content height at
   L1/L2/L3) so crystal/cannon no longer bleed half onto the path row
