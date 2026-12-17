@@ -38,17 +38,26 @@ const ALL_IMAGES = [
   'fx-poof', 'fx-heart', 'fx-coinburst', 'fx-upgrade', 'fx-explosion', 'fx-heal',
 ];
 
-// The archer tower is drawn much smaller at L1 than L3 in its sheet
-// (upgrades visibly grow), and the cannon's fire frame content is much
-// narrower than its idle frame (mostly muzzle flash), so display sizes
-// compensate per type/level/state: cannon fire sizes match the idle
-// frame's content width so the tower body does not shrink when firing.
+// Tower display sizes are set from measured sprite content boxes
+// (all frames are 256x256, content bottom at y=248). Sizes target a
+// content height of ~56/60/64px at L1/L2/L3 so the tower body fits
+// inside its 64px build cell: the archer is drawn much smaller at L1
+// than L3 in its sheet (content 115px vs 240px tall), so its display
+// size shrinks per level while crystal/cannon (240px content at every
+// level) grow. Cannon fire content is much narrower than idle (mostly
+// muzzle flash), so fire sizes match the idle frame's base width —
+// the body does not shrink when firing; only the flash reaches higher.
 const TOWER_DISPLAY = {
-  archer: { idle: [128, 104, 88], fire: [128, 104, 88] },
-  crystal: { idle: [76, 78, 80], fire: [76, 78, 80] },
-  cannon: { idle: [78, 80, 82], fire: [118, 108, 107] },
+  archer: { idle: [125, 86, 68], fire: [125, 86, 68] },
+  crystal: { idle: [60, 64, 68], fire: [60, 64, 68] },
+  cannon: { idle: [60, 64, 68], fire: [85, 82, 80] },
 };
 const towerSize = (type, level, state = 'idle') => TOWER_DISPLAY[type][state][level - 1];
+// Towers anchor by their base (content bottom, y=248/256) near the
+// bottom of the build cell instead of centre-anchoring, which spilled
+// the taller crystal/cannon sprites half onto the row above.
+const TOWER_ORIGIN_Y = 248 / 256;
+const TOWER_BASE_DY = 30; // base offset below cell centre (cell half = 32)
 
 export function startTowerDefense() {
   if (typeof Phaser === 'undefined') return false;
@@ -83,7 +92,7 @@ let enemies, towers, projectiles, selectedShop, selectedTower, ghost, rangeCircl
 let hudGold, hudLives, hudWave, startBtn, speedBtn;
 let pauseBtn, cardHighlights, cardParts, waveBannerImg, waveBannerText;
 let tipPanel, infoPanel, infoMsg = '', sceneRef = null;
-let cellHighlight, paused, speedMult, gameOver;
+let cellHighlight, ghostClearing, paused, speedMult, gameOver;
 
 function create() {
   sceneRef = this;
@@ -105,8 +114,11 @@ function create() {
   }).setOrigin(0.5).setVisible(false).setDepth(151);
 
   // Ghost preview + range circle for the tower about to be placed.
+  // Ghost anchors by its base exactly like a placed tower, and
+  // previews the paper clearing the tower will sit on.
   ghost = this.add.sprite(0, 0, 'archer-l1-idle').setVisible(false).setAlpha(0.65).setDepth(90);
-  ghost.setOrigin(0.5, 0.68);
+  ghost.setOrigin(0.5, TOWER_ORIGIN_Y);
+  ghostClearing = this.add.graphics().setVisible(false).setAlpha(0.75).setDepth(87);
   rangeCircle = this.add.circle(0, 0, 150, 0x5b8c5a, 0.10)
     .setStrokeStyle(2, 0x5b8c5a, 0.75).setVisible(false).setDepth(89);
   // Build-cell highlight, shown only while placing (no permanent grid).
@@ -118,13 +130,17 @@ function create() {
     const cell = pointerCell(p);
     if (!cell) {
       ghost.setVisible(false); rangeCircle.setVisible(false);
-      cellHighlight.setVisible(false); return;
+      cellHighlight.setVisible(false); ghostClearing.setVisible(false); return;
     }
     const { x, y } = cellCenter(cell.c, cell.r);
+    const ok = buildable(cell.c, cell.r)
+      && !towers.some((t) => t.c === cell.c && t.r === cell.r);
     cellHighlight.setPosition(x, y).setVisible(true)
-      .setFillStyle(buildable(cell.c, cell.r) ? 0xffffff : 0xff5555, 0.18);
-    ghost.setPosition(x, y).setVisible(true);
-    ghost.setTint(buildable(cell.c, cell.r) ? 0xffffff : 0xff8888);
+      .setFillStyle(ok ? 0xffffff : 0xff5555, 0.18);
+    ghostClearing.clear().setPosition(x, y + 1).setVisible(ok);
+    if (ok) drawClearingShape(ghostClearing, cell.c * 7.3 + cell.r * 13.1);
+    ghost.setPosition(x, y + TOWER_BASE_DY).setVisible(true);
+    ghost.setTint(ok ? 0xffffff : 0xff8888);
     rangeCircle.setPosition(x, y).setRadius(TOWERS[selectedShop].range).setVisible(true);
   });
 
@@ -147,7 +163,7 @@ function create() {
   this.input.keyboard.on('keydown-ESC', () => {
     selectedShop = null; selectTower(null); updateCardHighlights(); hideShopTip();
     ghost.setVisible(false); rangeCircle.setVisible(false);
-    cellHighlight.setVisible(false);
+    cellHighlight.setVisible(false); ghostClearing.setVisible(false);
   });
   updateHud();
 }
@@ -182,6 +198,38 @@ function drawMap(scene) {
     g.lineStyle(2, 0x2f4423, 0.16).lineBetween(0, y, WIDTH, y);
     g.lineStyle(1, 0xfff6dd, 0.28).lineBetween(0, y, WIDTH, y);
   }
+}
+
+// Opaque torn-edge paper clearing drawn under a placed tower, over
+// the painted scenery, so a tower built on a painted tree/rock reads
+// as sitting on a cleared diorama spot instead of pasted over it with
+// scenery showing underneath. Layered irregular discs in map-grass
+// colours: darker rim, main fill, lighter inner patch. The wobble is
+// seeded per cell so neighbouring clearings are not identical stamps.
+function drawClearingShape(g, seed) {
+  const disc = (rx, ry, dy, color, alpha, wobbleSeed) => {
+    const pts = [];
+    const n = 26;
+    for (let i = 0; i < n; i++) {
+      const a = (i / n) * Math.PI * 2;
+      const w = 1 + 0.07 * Math.sin(a * 3 + wobbleSeed)
+        + 0.05 * Math.sin(a * 7 + wobbleSeed * 2.3)
+        + 0.03 * Math.sin(a * 11 + wobbleSeed * 4.1);
+      pts.push({ x: Math.cos(a) * rx * w, y: dy + Math.sin(a) * ry * w });
+    }
+    g.fillStyle(color, alpha).fillPoints(pts, true);
+  };
+  disc(31, 29, 3, 0x5c7038, 1, seed);        // darker rim / paper edge
+  disc(30, 28, 0, 0x93a45f, 1, seed + 1.7);  // main cleared grass
+  disc(21, 18, 2, 0xa3b26e, 0.85, seed + 3.9); // lighter worn centre
+  disc(11, 8, 6, 0x8a9a58, 0.7, seed + 6.2);   // small darker patch
+}
+
+function makeClearing(scene, c, r) {
+  const { x, y } = cellCenter(c, r);
+  const g = scene.add.graphics().setPosition(x, y + 1).setDepth(10 + r);
+  drawClearingShape(g, c * 7.3 + r * 13.1);
+  return g;
 }
 
 // Clean paper panel drawn in code: drop shadow, cream fill and a
@@ -330,6 +378,7 @@ function drawShop(scene) {
         ghost.setVisible(false);
         rangeCircle.setVisible(false);
         cellHighlight.setVisible(false);
+        ghostClearing.setVisible(false);
         setInfo('');
       }
     });
@@ -510,13 +559,15 @@ function placeTower(scene, c, r) {
   gold -= def.cost;
   const { x, y } = cellCenter(c, r);
   const size = towerSize(selectedShop, 1);
-  // Contact-shadow disc centred in the build cell so the tower reads
-  // grounded in its square against the painted scenery.
-  const shadow = scene.add.ellipse(x, y + 20, 56, 17, 0x24351c, 0.38)
+  // Opaque paper clearing over the painted scenery, then the
+  // contact-shadow disc, then the tower base-anchored near the
+  // bottom of its cell so the body stays inside the cell footprint.
+  const clearing = makeClearing(scene, c, r);
+  const shadow = scene.add.ellipse(x, y + 24, 52, 15, 0x24351c, 0.38)
     .setDepth(18 + r);
-  const sprite = scene.add.sprite(x, y, `${selectedShop}-l1-idle`)
-    .setDisplaySize(size, size).setOrigin(0.5, 0.68).setDepth(20 + r);
-  towers.push({ type: selectedShop, level: 1, c, r, x, y, sprite, shadow, lastShot: 0 });
+  const sprite = scene.add.sprite(x, y + TOWER_BASE_DY, `${selectedShop}-l1-idle`)
+    .setDisplaySize(size, size).setOrigin(0.5, TOWER_ORIGIN_Y).setDepth(20 + r);
+  towers.push({ type: selectedShop, level: 1, c, r, x, y, sprite, shadow, clearing, lastShot: 0 });
   spawnFx(scene, x, y + 10, 'fx-poof', 52);
   updateHud();
   setInfo(`${def.name} placed. Click it to upgrade.`);

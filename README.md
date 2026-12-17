@@ -64,6 +64,13 @@ stats, next-level preview and upgrade button (up to Lv3).
   upgrade panel with current → next stats and cost button; canvas
   scales to fit the window (Phaser Scale FIT); HP bars moved just
   above enemy heads.
+- Tower footprint fix (Dec 2026): towers base-anchored and resized
+  from measured sprite content boxes (~56/60/64px content height at
+  L1/L2/L3) so crystal/cannon no longer bleed half onto the path row
+  above; cannon fire frame still base-width matched so the body does
+  not shrink. Every placed tower (and the placement ghost) sits on an
+  opaque torn-edge paper clearing in map-grass colours, covering
+  painted trees/rocks underneath instead of pasting over them.
 
 ## Run locally
 
