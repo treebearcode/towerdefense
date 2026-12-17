@@ -14,7 +14,7 @@ Play it: https://treebearcode.github.io/towerdefense/
 ## How to play
 
 - Click a tower card at the bottom (Rune Archer $50, Crystal Mage $75,
-  Energy Cannon $100), then click a free grass tile to place it. Hover a
+  Energy Cannon $100), then click a free grass spot to place it. Hover a
   card for its name and stats.
 - Click **Start Wave** (or Space) to send the next wave. 10 waves total.
 - Enemies follow the cobble path from the spawn cave to the castle.
@@ -34,6 +34,24 @@ Play it: https://treebearcode.github.io/towerdefense/
 
 Hover a shop card for role and stats; click a placed tower for its
 stats, next-level preview and upgrade button (up to Lv3).
+
+## Build grid and maps
+
+Placement snaps to a fine 32px grid (30×20 over the 960×640 board);
+each tower occupies a 2×2 block of cells — the same 64px footprint as
+the old coarse grid, but placeable at half-cell offsets so towers can
+hug path bends and clearings in the painted map. The no-build mask is
+generated from the map painting itself (cobble-colour analysis at 32px
+resolution, plus hand-blocked cave/castle), so it hugs the actual road
+edge. A faint 64px grid is always on; the fine grid only appears while
+placing a tower.
+
+The grid is config-driven (`CELL_SIZE` and `TOWER_FOOTPRINT_CELLS` in
+`docs/config.js`): going finer later (16px cells, 4×4 footprint) is
+those two numbers plus a regenerated mask. A new map plugs in by
+supplying the same three things in the `MAP` config object: a painted
+960×640 background, enemy waypoints tuned to its path centreline, and
+a blocked mask at cell resolution. Nothing else is map-specific.
 
 ## Enemies
 
@@ -64,6 +82,13 @@ stats, next-level preview and upgrade button (up to Lv3).
   upgrade panel with current → next stats and cost button; canvas
   scales to fit the window (Phaser Scale FIT); HP bars moved just
   above enemy heads.
+- Finer build grid (Dec 2026): placement moved from a coarse 64px
+  grid to 32px cells with towers occupying 2×2 (same footprint,
+  half-cell placement offsets). Blocked mask generated from the
+  painted map at 32px resolution so no-build hugs the cobble road,
+  cave and castle; faint 64px grid always on, fine grid only while
+  placing. Grid size, footprint and map (background, waypoints, mask)
+  are config-driven for future maps and finer grids.
 - Tower footprint fix (Dec 2026): towers base-anchored and resized
   from measured sprite content boxes (~56/60/64px content height at
   L1/L2/L3) so crystal/cannon no longer bleed half onto the path row
@@ -88,5 +113,6 @@ Then open http://localhost:8000/
 - `docs/index.html` — page + boot guard (local Phaser, CDN fallback).
 - `docs/main.js` — entry point.
 - `docs/scene.js` — the game: map, waves, towers, enemies, projectiles.
-- `docs/config.js` — balance, path, towers, enemies, waves. Tune here.
+- `docs/config.js` — grid, map (background, waypoints, blocked mask),
+  balance, towers, enemies, waves. Tune here.
 - `docs/assets/` — Phaser 3.60 plus the generated sprite PNGs.
