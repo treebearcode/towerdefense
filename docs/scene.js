@@ -29,7 +29,7 @@ const ALL_IMAGES = [
   ...['goblin', 'skeleton', 'orc'].flatMap((t) =>
     [1, 2, 3, 4, 5, 6, 7, 8].flatMap((n) => [`${t}-walk-${n}`, `${t}-side-${n}`])),
   'proj-arrow', 'proj-crystal', 'proj-cannonball', 'coin',
-  'ui-hud-bar', 'ui-shop-card', 'ui-btn-green', 'ui-btn-gold',
+  'ui-btn-green', 'ui-btn-gold',
   'ui-btn-small-blue', 'ui-btn-small-gold',
   'ui-icon-coin', 'ui-icon-heart', 'ui-icon-skull', 'ui-icon-star',
   'ui-icon-swords', 'ui-icon-shield',
@@ -39,13 +39,14 @@ const ALL_IMAGES = [
 ];
 
 // The archer tower is drawn much smaller at L1 than L3 in its sheet
-// (upgrades visibly grow), and the cannon's fire frame is mostly muzzle
-// flash, so display sizes compensate per type/level/state to keep every
-// tower reading at roughly one tile.
+// (upgrades visibly grow), and the cannon's fire frame content is much
+// narrower than its idle frame (mostly muzzle flash), so display sizes
+// compensate per type/level/state: cannon fire sizes match the idle
+// frame's content width so the tower body does not shrink when firing.
 const TOWER_DISPLAY = {
   archer: { idle: [128, 104, 88], fire: [128, 104, 88] },
   crystal: { idle: [76, 78, 80], fire: [76, 78, 80] },
-  cannon: { idle: [78, 80, 82], fire: [96, 98, 100] },
+  cannon: { idle: [78, 80, 82], fire: [118, 108, 107] },
 };
 const towerSize = (type, level, state = 'idle') => TOWER_DISPLAY[type][state][level - 1];
 
@@ -56,10 +57,14 @@ export function startTowerDefense() {
 
   const config = {
     type: Phaser.AUTO,
-    parent: 'game',
-    width: WIDTH,
-    height: GAME_H,
     backgroundColor: '#e9e2c8',
+    scale: {
+      mode: Phaser.Scale.FIT,
+      autoCenter: Phaser.Scale.CENTER_BOTH,
+      parent: 'game',
+      width: WIDTH,
+      height: GAME_H,
+    },
     scene: { preload, create, update },
   };
   new Phaser.Game(config);
@@ -75,12 +80,13 @@ function preload() {
 
 let gold, lives, wave, waveActive, spawnQueue, spawnTimer;
 let enemies, towers, projectiles, selectedShop, selectedTower, ghost, rangeCircle;
-let hudGold, hudLives, hudWave, infoText, startBtn, upgradeBtn, speedBtn;
+let hudGold, hudLives, hudWave, startBtn, speedBtn;
 let pauseBtn, cardHighlights, cardParts, waveBannerImg, waveBannerText;
-let tipBg, tipName, tipDesc, tipStats;
+let tipPanel, infoPanel, infoMsg = '', sceneRef = null;
 let cellHighlight, paused, speedMult, gameOver;
 
 function create() {
+  sceneRef = this;
   gold = START_GOLD; lives = START_LIVES; wave = 0;
   waveActive = false; spawnQueue = []; spawnTimer = 0;
   enemies = []; towers = []; projectiles = [];
@@ -162,6 +168,53 @@ function drawMap(scene) {
   // ribbon, cave and castle in a single image (no per-tile terrain).
   scene.add.image(0, HUD_H, 'map-bg').setOrigin(0)
     .setDisplaySize(WIDTH, HEIGHT).setDepth(0);
+  // Subtle always-on build grid over the painting, aligned exactly to
+  // the 15x10 placement cells so the grid reads as intentional rather
+  // than misaligned with the art. Dark line under a cream line gives a
+  // stitched-paper look visible on grass and cobbles alike.
+  const g = scene.add.graphics().setDepth(1);
+  for (let c = 0; c <= COLS; c++) {
+    g.lineStyle(2, 0x2f4423, 0.16).lineBetween(c * TILE, HUD_H, c * TILE, HUD_H + HEIGHT);
+    g.lineStyle(1, 0xfff6dd, 0.28).lineBetween(c * TILE, HUD_H, c * TILE, HUD_H + HEIGHT);
+  }
+  for (let r = 0; r <= ROWS; r++) {
+    const y = HUD_H + r * TILE;
+    g.lineStyle(2, 0x2f4423, 0.16).lineBetween(0, y, WIDTH, y);
+    g.lineStyle(1, 0xfff6dd, 0.28).lineBetween(0, y, WIDTH, y);
+  }
+}
+
+// Clean paper panel drawn in code: drop shadow, cream fill and a
+// consistent border on every side (the old sprite panels had baked-in
+// slot boxes that text and icons never lined up with).
+function panelGraphics(scene, w, h) {
+  const g = scene.add.graphics();
+  g.fillStyle(0x43331f, 0.28).fillRoundedRect(4, 5, w, h, 10);
+  g.fillStyle(0xf6ead0, 1).fillRoundedRect(0, 0, w, h, 10);
+  g.lineStyle(3, 0x8a6d3b, 1).strokeRoundedRect(1.5, 1.5, w - 3, h - 3, 9);
+  g.lineStyle(1, 0xc9a86a, 0.7).strokeRoundedRect(6, 6, w - 12, h - 12, 7);
+  return g;
+}
+
+const shotsPerSec = (def) => (1000 / def.rate).toFixed(1);
+const towerDamage = (def, level) => Math.round(def.damage * def.damageMult[level - 1]);
+
+// One stat row: icon centred in its own small box, label and value to
+// the right of the box — text never overlaps the box or the icon.
+function statRow(scene, x, y, iconKey, label, value, valueDx = 118) {
+  const parts = [];
+  const box = scene.add.graphics();
+  box.fillStyle(0xeadfc2, 1).fillRoundedRect(x, y - 13, 26, 26, 6);
+  box.lineStyle(1.5, 0x8a6d3b, 0.9).strokeRoundedRect(x, y - 13, 26, 26, 6);
+  parts.push(box);
+  parts.push(scene.add.image(x + 13, y, iconKey).setDisplaySize(19, 19));
+  parts.push(scene.add.text(x + 34, y, label, {
+    fontSize: '13px', color: MUTED,
+  }).setOrigin(0, 0.5));
+  parts.push(scene.add.text(x + valueDx, y, value, {
+    fontSize: '14px', fontStyle: 'bold', color: INK,
+  }).setOrigin(0, 0.5));
+  return parts;
 }
 
 function drawHud(scene) {
@@ -235,19 +288,10 @@ function drawShop(scene) {
   g.fillStyle(0xf6ead0, 1).fillRect(0, shopY, WIDTH, SHOP_H);
   g.fillStyle(0x8a6d3b, 1).fillRect(0, shopY, WIDTH, 4);
 
-  // Hover tooltip: one shared paper panel above the shop, filled in per
-  // card. Name, description and stats live here, never on the card.
-  tipBg = scene.add.image(0, 0, 'ui-shop-card').setDisplaySize(262, 140)
-    .setVisible(false).setDepth(200);
-  tipName = scene.add.text(0, 0, '', {
-    fontSize: '18px', fontStyle: 'bold', color: INK,
-  }).setOrigin(0.5).setVisible(false).setDepth(201);
-  tipDesc = scene.add.text(0, 0, '', {
-    fontSize: '13px', color: '#5d4a2a', align: 'center', wordWrap: { width: 220 },
-  }).setOrigin(0.5, 0).setVisible(false).setDepth(201);
-  tipStats = scene.add.text(0, 0, '', {
-    fontSize: '12px', color: MUTED, align: 'center',
-  }).setOrigin(0.5).setVisible(false).setDepth(201);
+  // Hover tooltip: a code-drawn paper panel above the shop, rebuilt per
+  // card (see showShopTip). Name, role and stats live here, never on
+  // the card itself.
+  tipPanel = scene.add.container(0, 0).setVisible(false).setDepth(200);
 
   const cardFrames = { archer: 'ui-card-blue', crystal: 'ui-card-blue', cannon: 'ui-card-gold' };
   cardHighlights = {};
@@ -281,7 +325,7 @@ function drawShop(scene) {
       if (selectedShop) {
         ghost.setTexture(`${type}-l1-idle`)
           .setDisplaySize(towerSize(type, 1), towerSize(type, 1));
-        setInfo(`Placing ${def.name} — click a free grass tile. Esc to cancel.`);
+        setInfo(`Placing ${def.name} — click a free grass cell. Esc to cancel.`);
       } else {
         ghost.setVisible(false);
         rangeCircle.setVisible(false);
@@ -291,24 +335,14 @@ function drawShop(scene) {
     });
   });
 
-  // Info tray in the middle: the paper HUD strip at its natural aspect,
-  // status text in its long bottom slot, small icons in the top slots.
-  scene.add.image(504, shopY + SHOP_H / 2, 'ui-hud-bar')
-    .setDisplaySize(270, 115).setDepth(101);
-  scene.add.image(409, shopY + 48, 'ui-icon-star').setDisplaySize(26, 26).setDepth(102);
-  scene.add.image(469, shopY + 48, 'ui-icon-swords').setDisplaySize(26, 26).setDepth(102);
-  scene.add.image(529, shopY + 48, 'ui-icon-shield').setDisplaySize(24, 24).setDepth(102);
-  scene.add.image(589, shopY + 48, 'ui-icon-skull').setDisplaySize(24, 24).setDepth(102);
-  infoText = scene.add.text(504, shopY + 104, '', {
-    fontSize: '13px', color: INK, align: 'center', wordWrap: { width: 244 },
-  }).setOrigin(0.5).setDepth(102);
-  setInfo('Pick a tower card, then click a grass tile to build.');
+  // Centre info panel: instructions by default, the selected tower's
+  // stats + upgrade button when a placed tower is clicked. Rebuilt by
+  // refreshInfoPanel() in the same clean panel style as the tooltip.
+  infoPanel = scene.add.container(360, shopY + 12).setDepth(101);
+  refreshInfoPanel();
 
   startBtn = makeButton(scene, 798, shopY + 66, 220, 128, 'ui-btn-green',
     'Start Wave', '', () => startWave(scene), 'ui-icon-swords');
-  upgradeBtn = makeButton(scene, 798, shopY + 66, 220, 128, 'ui-btn-gold',
-    'Upgrade', '$0', () => upgradeSelected(scene), 'fx-upgrade');
-  upgradeBtn.setVisible(false);
   scene.add.text(798, shopY + 138, 'Space: wave · P: pause · Esc: cancel', {
     fontSize: '12px', color: MUTED,
   }).setOrigin(0.5).setDepth(101);
@@ -322,25 +356,120 @@ function updateCardHighlights() {
 }
 
 function showShopTip(type, cx, shopY) {
-  if (!tipBg) return;
+  if (!tipPanel || !sceneRef) return;
   const def = TOWERS[type];
-  const x = Math.max(136, Math.min(WIDTH - 136, cx));
-  const y = shopY - 76;
-  tipBg.setPosition(x, y).setVisible(true);
-  tipName.setText(def.name).setPosition(x, y - 44).setVisible(true);
-  tipDesc.setText(def.desc).setPosition(x, y - 24).setVisible(true);
-  tipStats.setText(`Damage ${def.damage} · Range ${def.range} · $${def.cost}`)
-    .setPosition(x, y + 34).setVisible(true);
+  const rows = [
+    ['ui-icon-swords', 'Damage', `${def.damage}`],
+    ['ui-icon-star', 'Fire rate', `${shotsPerSec(def)}/s`],
+    ['ui-icon-shield', 'Range', `${def.range}`],
+  ];
+  if (def.aoe > 0) rows.push(['fx-explosion', 'Splash', `${def.aoe} radius`]);
+  rows.push(['ui-icon-coin', 'Cost', `$${def.cost}`]);
+  const w = 284;
+  const h = 96 + rows.length * 30;
+  tipPanel.removeAll(true);
+  tipPanel.add(panelGraphics(sceneRef, w, h));
+  tipPanel.add(sceneRef.add.text(16, 12, def.name, {
+    fontSize: '19px', fontStyle: 'bold', color: INK,
+  }));
+  tipPanel.add(sceneRef.add.text(16, 38, def.role, {
+    fontSize: '14px', fontStyle: 'bold', color: '#8a6d1f',
+  }));
+  tipPanel.add(sceneRef.add.text(16, 58, def.desc, {
+    fontSize: '12.5px', color: '#5d4a2a', wordWrap: { width: w - 32 },
+  }));
+  rows.forEach(([icon, label, value], i) => {
+    statRow(sceneRef, 16, 104 + i * 30, icon, label, value)
+      .forEach((o) => tipPanel.add(o));
+  });
+  const x = Math.max(8, Math.min(WIDTH - w - 8, cx - w / 2));
+  tipPanel.setPosition(x, shopY - h - 10).setVisible(true);
 }
 
 function hideShopTip() {
-  [tipBg, tipName, tipDesc, tipStats].forEach((o) => o && o.setVisible(false));
+  if (tipPanel) tipPanel.setVisible(false);
+}
+
+// Centre-bottom panel. Three states: selected placed tower (stats,
+// next-level preview, upgrade button), placing a tower, and default
+// instructions. Status messages land in the footer line.
+function refreshInfoPanel() {
+  if (!infoPanel || !sceneRef) return;
+  const scene = sceneRef;
+  const w = 288;
+  const h = 126;
+  infoPanel.removeAll(true);
+  infoPanel.add(panelGraphics(scene, w, h));
+  const title = (text) => infoPanel.add(scene.add.text(16, 10, text, {
+    fontSize: '17px', fontStyle: 'bold', color: INK,
+  }));
+  const body = (text, y = 36) => infoPanel.add(scene.add.text(16, y, text, {
+    fontSize: '13px', color: '#5d4a2a', wordWrap: { width: w - 32 },
+  }));
+  const footer = (text) => {
+    if (text) infoPanel.add(scene.add.text(16, h - 24, text, {
+      fontSize: '12px', color: MUTED, wordWrap: { width: w - 32 },
+    }));
+  };
+
+  if (selectedTower) {
+    const t = selectedTower;
+    const def = TOWERS[t.type];
+    title(`${def.name} · Lv ${t.level}/3`);
+    infoPanel.add(scene.add.text(16, 34, def.role, {
+      fontSize: '12.5px', fontStyle: 'bold', color: '#8a6d1f',
+    }));
+    const dmgNow = towerDamage(def, t.level);
+    const dmgText = t.level < 3
+      ? `${dmgNow} → ${towerDamage(def, t.level + 1)}`
+      : `${dmgNow} (max)`;
+    statRow(scene, 16, 60, 'ui-icon-swords', 'Damage', dmgText, 96)
+      .forEach((o) => infoPanel.add(o));
+    statRow(scene, 152, 60, 'ui-icon-shield', 'Range', `${def.range}`, 96)
+      .forEach((o) => infoPanel.add(o));
+    if (t.level < 3) {
+      const cost = def.upgradeCost[t.level - 1];
+      const afford = gold >= cost;
+      const btn = scene.add.graphics();
+      btn.fillStyle(afford ? 0xd9a441 : 0xb8a888, 1)
+        .fillRoundedRect(16, 80, w - 32, 30, 8);
+      btn.lineStyle(2, 0x8a6d3b, 1).strokeRoundedRect(16, 80, w - 32, 30, 8);
+      infoPanel.add(btn);
+      infoPanel.add(scene.add.image(42, 95, 'fx-upgrade').setDisplaySize(24, 24)
+        .setAlpha(afford ? 1 : 0.5));
+      infoPanel.add(scene.add.text(w / 2 + 10, 95,
+        `Upgrade to Lv ${t.level + 1} — $${cost}`, {
+          fontSize: '15px', fontStyle: 'bold', color: INK,
+        }).setOrigin(0.5).setAlpha(afford ? 1 : 0.55));
+      const hit = scene.add.rectangle(w / 2, 95, w - 32, 30, 0xffffff, 0)
+        .setInteractive({ useHandCursor: true });
+      hit.on('pointerdown', () => upgradeSelected(scene));
+      infoPanel.add(hit);
+    } else {
+      body('Max level — this tower is fully upgraded.', 82);
+    }
+    if (infoMsg && !infoMsg.startsWith('Placing')) {
+      infoPanel.add(scene.add.text(16, h - 15, infoMsg, {
+        fontSize: '11px', color: MUTED, wordWrap: { width: w - 32 },
+      }));
+    }
+  } else if (selectedShop) {
+    const def = TOWERS[selectedShop];
+    title(`Placing ${def.name}`);
+    body(`${def.role}. Click a free grass cell inside the grid to build ($${def.cost}). Esc cancels.`);
+    footer(infoMsg);
+  } else {
+    title('Build & defend');
+    body('Pick a tower card, then click a grass cell. Hover a card for its role and stats. Click a placed tower to see its stats and upgrade it.');
+    footer(infoMsg);
+  }
 }
 
 function updateHud() {
   hudGold.setText(`${gold}`);
   hudLives.setText(`${lives}`);
   hudWave.setText(`Wave ${wave}/${TOTAL_WAVES}`);
+  if (selectedTower) refreshInfoPanel();
   // Dim cards the player cannot afford right now.
   if (cardParts) {
     for (const [type, parts] of Object.entries(cardParts)) {
@@ -351,7 +480,8 @@ function updateHud() {
 }
 
 function setInfo(msg) {
-  if (infoText) infoText.setText(msg);
+  infoMsg = msg;
+  refreshInfoPanel();
 }
 
 function togglePause(scene) {
@@ -380,9 +510,13 @@ function placeTower(scene, c, r) {
   gold -= def.cost;
   const { x, y } = cellCenter(c, r);
   const size = towerSize(selectedShop, 1);
+  // Contact-shadow disc centred in the build cell so the tower reads
+  // grounded in its square against the painted scenery.
+  const shadow = scene.add.ellipse(x, y + 20, 56, 17, 0x24351c, 0.38)
+    .setDepth(18 + r);
   const sprite = scene.add.sprite(x, y, `${selectedShop}-l1-idle`)
     .setDisplaySize(size, size).setOrigin(0.5, 0.68).setDepth(20 + r);
-  towers.push({ type: selectedShop, level: 1, c, r, x, y, sprite, lastShot: 0 });
+  towers.push({ type: selectedShop, level: 1, c, r, x, y, sprite, shadow, lastShot: 0 });
   spawnFx(scene, x, y + 10, 'fx-poof', 52);
   updateHud();
   setInfo(`${def.name} placed. Click it to upgrade.`);
@@ -393,21 +527,10 @@ function selectTower(tower) {
   if (tower) {
     const def = TOWERS[tower.type];
     rangeCircle.setPosition(tower.x, tower.y).setRadius(def.range).setVisible(true);
-    if (tower.level < 3) {
-      startBtn.setVisible(false);
-      upgradeBtn.label.setText(`Upgrade to Lv${tower.level + 1}`);
-      upgradeBtn.sub.setText(`$${def.upgradeCost[tower.level - 1]}`);
-      upgradeBtn.setVisible(true);
-    } else {
-      upgradeBtn.setVisible(false);
-      if (!waveActive) startBtn.setVisible(true);
-    }
-    setInfo(`${def.name} Lv${tower.level} — damage ${Math.round(def.damage * def.damageMult[tower.level - 1])}, range ${def.range}.`);
   } else {
     rangeCircle.setVisible(false);
-    upgradeBtn.setVisible(false);
-    if (!waveActive && !gameOver) startBtn.setVisible(true);
   }
+  refreshInfoPanel();
 }
 
 function upgradeSelected(scene) {
@@ -433,8 +556,8 @@ function startWave(scene) {
   if (wave >= TOTAL_WAVES) return;
   wave += 1;
   waveActive = true;
-  startBtn.setVisible(false);
-  upgradeBtn.setVisible(false);
+  startBtn.label.setText(`Wave ${wave}…`);
+  [startBtn.bg, startBtn.label, startBtn.icon].forEach((o) => o && o.setAlpha(0.55));
   spawnQueue = [];
   for (const [type, count] of WAVES[wave - 1]) {
     for (let i = 0; i < count; i++) spawnQueue.push(type);
@@ -460,9 +583,9 @@ function spawnEnemy(scene, type) {
   const shadow = scene.add.ellipse(start.x, start.y + size * 0.26, size * 0.72, 14, 0x24351c, 0.40);
   const sprite = scene.add.sprite(start.x, start.y, `${def.sidePrefix}1`)
     .setDisplaySize(size, size).setOrigin(0.5, 0.72);
-  const hpW = Math.round(size * 0.55);
-  const hpBg = scene.add.rectangle(start.x, start.y - size * 0.72 - 6, hpW + 2, 7, 0x43331f, 0.85);
-  const hpFg = scene.add.rectangle(start.x, start.y - size * 0.72 - 6, hpW, 5, 0x69b455);
+  const hpW = Math.round(size * 0.6);
+  const hpBg = scene.add.rectangle(start.x, start.y - size * 0.66, hpW + 2, 7, 0x43331f, 0.85);
+  const hpFg = scene.add.rectangle(start.x, start.y - size * 0.66, hpW, 5, 0x69b455);
   enemies.push({
     type, def, sprite, shadow, hpBg, hpFg, hp, maxHp: hp,
     speed: def.speed, gold: def.gold, lives: def.lives,
@@ -501,8 +624,8 @@ function renderEnemy(e) {
   e.sprite.setPosition(e.x, e.y + WADDLE_BOB[step])
     .setAngle(WADDLE_TILT[step]).setDepth(depth);
   e.shadow.setPosition(e.x, e.y + size * 0.26).setDepth(depth - 1);
-  const hpY = e.y - size * 0.72 - 6;
-  const hpW = Math.round(size * 0.55);
+  const hpY = e.y - size * 0.66;
+  const hpW = Math.round(size * 0.6);
   e.hpBg.setPosition(e.x, hpY).setDepth(120);
   const w = hpW * Math.max(0, e.hp / e.maxHp);
   e.hpFg.setPosition(e.x - (hpW - w) / 2, hpY).setDisplaySize(w, 5).setDepth(121);
@@ -679,8 +802,9 @@ function update(time, delta) {
     } else {
       const gate = waypoints[waypoints.length - 1];
       spawnFx(this, gate.x, gate.y - 44, 'fx-heal', 40);
+      startBtn.label.setText('Start Wave');
+      [startBtn.bg, startBtn.label, startBtn.icon].forEach((o) => o && o.setAlpha(1));
       setInfo(`Wave ${wave} cleared! +$${WAVE_CLEAR_BONUS} bonus. Start wave ${wave + 1} when ready.`);
-      if (!selectedTower || selectedTower.level >= 3) startBtn.setVisible(true);
     }
   }
 }
@@ -689,7 +813,6 @@ function endGame(scene, won) {
   gameOver = true;
   waveActive = false;
   startBtn.setVisible(false);
-  upgradeBtn.setVisible(false);
   hideShopTip();
   scene.add.rectangle(0, HUD_H, WIDTH, HEIGHT, 0x2f4423, 0.55).setOrigin(0).setDepth(300);
   const bannerY = HUD_H + 170;

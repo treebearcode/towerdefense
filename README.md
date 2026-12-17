@@ -25,9 +25,15 @@ Play it: https://treebearcode.github.io/towerdefense/
 
 ## Towers
 
-- Rune Archer — fast, cheap, long range.
-- Crystal Mage — heavy magic bolts.
-- Energy Cannon — slow, splash damage.
+- Rune Archer ($50) — fast single-target shots, longest range (150),
+  cheapest. Reliable all-rounder; no splash.
+- Crystal Mage ($75) — heavy single-target bolts, slower than the
+  archer, range 130. No splash.
+- Energy Cannon ($100) — slow splash damage, short range (110). Best
+  against enemies bunched together on the path.
+
+Hover a shop card for role and stats; click a placed tower for its
+stats, next-level preview and upgrade button (up to Lv3).
 
 ## Enemies
 
@@ -50,6 +56,14 @@ Play it: https://treebearcode.github.io/towerdefense/
   castle, enemy waypoints tuned to its centreline, build grid kept
   underneath with a hover highlight. HP bars tightened to heads,
   contact shadows strengthened, enemies slightly smaller.
+- Playtest fix pass (Dec 2026): subtle always-on build grid over the
+  painting and tower contact-shadow discs; cannon fire frame resized
+  so the tower body no longer shrinks when firing; hover tooltip and
+  centre info panel redrawn as clean code panels (consistent border
+  and shadow, icon stat rows, clear tower roles); selected-tower
+  upgrade panel with current → next stats and cost button; canvas
+  scales to fit the window (Phaser Scale FIT); HP bars moved just
+  above enemy heads.
 
 ## Run locally
 

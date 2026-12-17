@@ -51,19 +51,22 @@ export const TOWERS = {
     name: 'Rune Archer', cost: 50, range: 150, damage: 12, rate: 700,
     proj: 'proj-arrow', projSpeed: 420, aoe: 0,
     upgradeCost: [75, 125], damageMult: [1, 1.7, 2.6],
-    desc: 'Fast, cheap, long range',
+    role: 'Fast single-target shots',
+    desc: 'Longest range and cheapest. Reliable all-rounder; no splash.',
   },
   crystal: {
     name: 'Crystal Mage', cost: 75, range: 130, damage: 20, rate: 1100,
     proj: 'proj-crystal', projSpeed: 340, aoe: 0,
     upgradeCost: [100, 160], damageMult: [1, 1.7, 2.6],
-    desc: 'Heavy magic bolts',
+    role: 'Heavy single-target bolts',
+    desc: 'Hits harder per shot than the archer, but fires slower. No splash.',
   },
   cannon: {
     name: 'Energy Cannon', cost: 100, range: 110, damage: 35, rate: 1800,
     proj: 'proj-cannonball', projSpeed: 300, aoe: 60,
     upgradeCost: [130, 200], damageMult: [1, 1.7, 2.6],
-    desc: 'Slow, splash damage',
+    role: 'Slow splash damage',
+    desc: 'Short range. Best against enemies bunched together on the path.',
   },
 };
 

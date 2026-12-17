@@ -1,17 +1,22 @@
 html, body {
   margin: 0;
   padding: 0;
+  height: 100%;
   background: #dfe3c2;
   color: #43331f;
   font-family: system-ui, -apple-system, "Segoe UI", sans-serif;
+  overflow: hidden;
 }
+/* Phaser's Scale Manager (FIT + autoCenter) sizes the canvas to fit
+   this full-window parent while keeping the game's aspect ratio, so
+   the whole game is always visible at any window size. */
 #game {
-  display: flex;
-  justify-content: center;
-  padding: 8px 0;
+  width: 100vw;
+  height: 100vh;
+  height: 100dvh;
 }
 #game canvas {
-  border: 3px solid #8a6d3b;
+  display: block;
   border-radius: 10px;
   box-shadow: 0 6px 24px rgba(67, 51, 31, 0.35);
 }
