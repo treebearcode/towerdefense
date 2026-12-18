@@ -42,21 +42,24 @@ stats, next-level preview, upgrade button (up to Lv3) and sell button
 
 ## Build grid and maps
 
-Placement snaps to a fine 32px grid (30×20 over the 960×640 board);
-each tower occupies a 2×2 block of cells — the same 64px footprint as
-the old coarse grid, but placeable at half-cell offsets so towers can
-hug path bends and clearings in the painted map. The no-build mask is
-generated from the map painting itself (cobble-colour analysis at 32px
-resolution, plus hand-blocked cave/castle), so it hugs the actual road
-edge. A faint 64px grid is always on; the fine grid only appears while
-placing a tower.
+Placement snaps to a 2px grid (480×320 over the 960×640 board) —
+nearly free placement. Each tower occupies a 27×27 block of cells, a
+54px footprint (shrunk ~15% from the old 64px), so towers can hug
+path bends and clearings in the painted map and two rows fit in the
+grass band between the middle and lower path runs again. There is no
+grid overlay; while placing, the footprint highlight, clearing ghost
+and range circle show where a tower lands.
 
-The grid is config-driven (`CELL_SIZE` and `TOWER_FOOTPRINT_CELLS` in
-`docs/config.js`): going finer later (16px cells, 4×4 footprint) is
-those two numbers plus a regenerated mask. A new map plugs in by
-supplying the same three things in the `MAP` config object: a painted
-960×640 background, enemy waypoints tuned to its path centreline, and
-a blocked mask at cell resolution. Nothing else is map-specific.
+The no-build mask is generated at runtime from the map painting
+itself: cobble-colour analysis at 2px resolution, pale specks
+(flowers, mushrooms) dropped, mortar gaps closed, then dilated 2px
+so footprints keep a small clearance from the cobble edge, plus
+hand-blocked cave/castle rects. The grid is config-driven
+(`CELL_SIZE` and `TOWER_FOOTPRINT_PX` in `docs/config.js`). A new map
+plugs in by supplying the same things in the `MAP` config object: a
+painted 960×640 background, enemy waypoints tuned to its path
+centreline, and mask settings (close/dilate px, hand-blocked rects).
+Nothing else is map-specific.
 
 ## Enemies
 
@@ -103,7 +106,7 @@ a blocked mask at cell resolution. Nothing else is map-specific.
   wave, gold, lives, kills, towers standing; P/Esc to resume); speed
   cycles 1x → 2x → 4x from HUD or menu; archer shots get a stronger
   base-anchored recoil pulse and a visible arrow streak; tower
-  clearing is now a torn-paper patch covering the whole 2×2 footprint.
+  clearing is now a torn-paper patch covering the whole footprint.
 - Tower footprint fix (Dec 2026): towers base-anchored and resized
   from measured sprite content boxes (~56/60/64px content height at
   L1/L2/L3) so crystal/cannon no longer bleed half onto the path row
@@ -131,3 +134,12 @@ Then open http://localhost:8000/
 - `docs/config.js` — grid, map (background, waypoints, blocked mask),
   balance, towers, enemies, waves. Tune here.
 - `docs/assets/` — Phaser 3.60 plus the generated sprite PNGs.
+- 2px grid (Dec 2026): placement cells shrunk 32px → 2px (nearly
+  free placement) and tower footprint 64px → 54px (~15% smaller,
+  sprites scaled to match), restoring two tower rows in the middle
+  grass band that the 32px mask had squeezed to one. Blocked mask is
+  now generated at runtime from the background image pixels
+  (cobble analysis, speck removal, mortar closing, 2px dilation,
+  hand-blocked cave/castle/pale-cobble rects) so future maps need no
+  offline mask step; grid overlay removed. Duplicated 'Placing…'
+  info text fixed.

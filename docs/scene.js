@@ -21,16 +21,160 @@ const MUTED = '#7a6748';
 // for O(1) lookups with no per-check allocation. A tower's footprint
 // is the TOWER_FOOTPRINT_CELLS square whose top-left cell is (fc, fr);
 // placement is valid iff every footprint cell is in bounds, unblocked
-// (painted path/cave/castle, from the map mask) and unoccupied.
+// (painted path/cave/castle, from the generated mask) and unoccupied.
 const FOOT = TOWER_FOOTPRINT_CELLS;
 const FOOT_PX = FOOT * CELL_SIZE;
-const blockedGrid = new Uint8Array(COLS * ROWS);
-MAP.blockedMask.forEach((row, r) => {
-  for (let c = 0; c < COLS; c++) {
-    if (row[c] === '#') blockedGrid[r * COLS + c] = 1;
-  }
-});
+let blockedGrid = new Uint8Array(COLS * ROWS);
 let occupancy = new Array(COLS * ROWS).fill(null);
+
+// Generate the blocked mask from the painted background's pixels, so
+// a future map needs no offline mask step: sample each cell's pixels
+// for bright warm cobble (vs green grass), drop small pale components
+// (flowers, mushroom caps), close the mortar gaps between stones,
+// fill holes, then dilate by MAP.mask.dilatePx so footprints keep a
+// small clearance from the cobble edge (see config).
+// Hand-blocked rects (cave, castle) are stamped last.
+// rgba is a Uint8ClampedArray of imgW x imgH pixels. All passes are
+// O(COLS*ROWS) via integral images / flood fills — 480x320 cells at
+// 2px is trivial one-time work at scene create.
+export function buildBlockedGrid(rgba, imgW, imgH) {
+  const grid = new Uint8Array(COLS * ROWS);
+  if (rgba && imgW > 0 && imgH > 0) {
+    // Sample: a cell is cobble when at least half its pixels are.
+    for (let r = 0; r < ROWS; r++) {
+      const y0 = Math.floor(r * imgH / ROWS);
+      const y1 = Math.max(y0 + 1, Math.floor((r + 1) * imgH / ROWS));
+      for (let c = 0; c < COLS; c++) {
+        const x0 = Math.floor(c * imgW / COLS);
+        const x1 = Math.max(x0 + 1, Math.floor((c + 1) * imgW / COLS));
+        let cobble = 0, total = 0;
+        for (let y = y0; y < y1; y++) {
+          for (let x = x0; x < x1; x++) {
+            const i = (y * imgW + x) * 4;
+            const R = rgba[i], G = rgba[i + 1], B = rgba[i + 2];
+            if (R > 215 && G > 190 && R - B > 20 && R - B < 95) cobble++;
+            total++;
+          }
+        }
+        if (cobble * 2 >= total) grid[r * COLS + c] = 1;
+      }
+    }
+    dropSmallComponents(grid, MAP.mask.minComponentCells);
+    const closeCells = Math.round(MAP.mask.closePx / CELL_SIZE);
+    const dilateCells = Math.round(MAP.mask.dilatePx / CELL_SIZE);
+    let g = morph(grid, closeCells, true);   // dilate
+    g = morph(g, closeCells, false);         // erode -> closing
+    fillHoles(g);
+    g = morph(g, dilateCells, true);         // clearance from cobbles
+    grid.set(g);
+  }
+  for (const [x, y, w, h] of MAP.mask.blockedRects) {
+    const c0 = Math.max(0, Math.floor(x / CELL_SIZE));
+    const r0 = Math.max(0, Math.floor(y / CELL_SIZE));
+    const c1 = Math.min(COLS, Math.ceil((x + w) / CELL_SIZE));
+    const r1 = Math.min(ROWS, Math.ceil((y + h) / CELL_SIZE));
+    for (let r = r0; r < r1; r++) {
+      for (let c = c0; c < c1; c++) grid[r * COLS + c] = 1;
+    }
+  }
+  return grid;
+}
+
+// Morphological dilate/erode with a square (Chebyshev) radius via an
+// integral image: dilate sets a cell if any cell in its window is set,
+// erode only if every cell in its window is set.
+function morph(src, radius, dilate) {
+  if (radius <= 0) return src;
+  const integral = new Int32Array((COLS + 1) * (ROWS + 1));
+  for (let r = 0; r < ROWS; r++) {
+    let rowSum = 0;
+    for (let c = 0; c < COLS; c++) {
+      rowSum += src[r * COLS + c];
+      integral[(r + 1) * (COLS + 1) + c + 1] =
+        integral[r * (COLS + 1) + c + 1] + rowSum;
+    }
+  }
+  const windowSum = (c, r) => {
+    const c0 = Math.max(0, c - radius), r0 = Math.max(0, r - radius);
+    const c1 = Math.min(COLS, c + radius + 1), r1 = Math.min(ROWS, r + radius + 1);
+    const W = COLS + 1;
+    return {
+      sum: integral[r1 * W + c1] - integral[r0 * W + c1]
+        - integral[r1 * W + c0] + integral[r0 * W + c0],
+      area: (c1 - c0) * (r1 - r0),
+      full: (2 * radius + 1) * (2 * radius + 1),
+    };
+  };
+  const out = new Uint8Array(COLS * ROWS);
+  for (let r = 0; r < ROWS; r++) {
+    for (let c = 0; c < COLS; c++) {
+      const { sum, area, full } = windowSum(c, r);
+      // Erode requires the full window set, so borders erode too.
+      out[r * COLS + c] = dilate ? (sum > 0 ? 1 : 0) : (sum === full && area === full ? 1 : 0);
+    }
+  }
+  return out;
+}
+
+// Flood-fill helper: visit 4-connected cells matching `value` from
+// seeds, marking `seen`; returns the visited cell indices.
+function flood(grid, value, seeds, seen = new Uint8Array(COLS * ROWS)) {
+  const list = [];
+  const stack = [];
+  for (const s of seeds) {
+    if (grid[s] === value && !seen[s]) { seen[s] = 1; stack.push(s); }
+  }
+  while (stack.length) {
+    const i = stack.pop();
+    list.push(i);
+    const c = i % COLS, r = (i / COLS) | 0;
+    if (c > 0 && grid[i - 1] === value && !seen[i - 1]) { seen[i - 1] = 1; stack.push(i - 1); }
+    if (c < COLS - 1 && grid[i + 1] === value && !seen[i + 1]) { seen[i + 1] = 1; stack.push(i + 1); }
+    if (r > 0 && grid[i - COLS] === value && !seen[i - COLS]) { seen[i - COLS] = 1; stack.push(i - COLS); }
+    if (r < ROWS - 1 && grid[i + COLS] === value && !seen[i + COLS]) { seen[i + COLS] = 1; stack.push(i + COLS); }
+  }
+  return list;
+}
+
+function dropSmallComponents(grid, minCells) {
+  const seen = new Uint8Array(COLS * ROWS);
+  for (let i = 0; i < grid.length; i++) {
+    if (!grid[i] || seen[i]) continue;
+    const comp = flood(grid, 1, [i], seen);
+    if (comp.length < minCells) {
+      for (const j of comp) grid[j] = 0;
+    }
+  }
+}
+
+function fillHoles(grid) {
+  const seeds = [];
+  for (let c = 0; c < COLS; c++) { seeds.push(c, (ROWS - 1) * COLS + c); }
+  for (let r = 0; r < ROWS; r++) { seeds.push(r * COLS, r * COLS + COLS - 1); }
+  const outside = new Uint8Array(COLS * ROWS);
+  flood(grid, 0, seeds, outside);
+  for (let i = 0; i < grid.length; i++) {
+    if (!grid[i] && !outside[i]) grid[i] = 1;
+  }
+}
+
+// Read the loaded background texture's pixels and build the mask.
+// Falls back to hand-blocked rects only if sampling is unavailable,
+// so the game still runs (path buildable, but playable).
+function initBlockedGrid(scene) {
+  try {
+    const img = scene.textures.get(MAP.backgroundKey).getSourceImage();
+    const canvas = document.createElement('canvas');
+    canvas.width = img.width; canvas.height = img.height;
+    const ctx = canvas.getContext('2d');
+    ctx.drawImage(img, 0, 0);
+    const data = ctx.getImageData(0, 0, img.width, img.height);
+    blockedGrid = buildBlockedGrid(data.data, img.width, img.height);
+  } catch (err) {
+    console.warn('Blocked-mask sampling failed, using rects only', err);
+    blockedGrid = buildBlockedGrid(null, 0, 0);
+  }
+}
 const footprintCenter = (fc, fr) => ({
   x: (fc + FOOT / 2) * CELL_SIZE,
   y: HUD_H + (fr + FOOT / 2) * CELL_SIZE,
@@ -79,17 +223,17 @@ const ALL_IMAGES = [
 
 // Tower display sizes are set from measured sprite content boxes
 // (all frames are 256x256, content bottom at y=248). Sizes target a
-// content height of ~56/60/64px at L1/L2/L3 so the tower body fits
-// inside its 64px build cell: the archer is drawn much smaller at L1
+// content height of ~47/51/54px at L1/L2/L3 so the tower body fits
+// inside its 54px footprint: the archer is drawn much smaller at L1
 // than L3 in its sheet (content 115px vs 240px tall), so its display
 // size shrinks per level while crystal/cannon (240px content at every
 // level) grow. Cannon fire content is much narrower than idle (mostly
 // muzzle flash), so fire sizes match the idle frame's base width —
 // the body does not shrink when firing; only the flash reaches higher.
 const TOWER_DISPLAY = {
-  archer: { idle: [125, 86, 68], fire: [125, 86, 68] },
-  crystal: { idle: [60, 64, 68], fire: [60, 64, 68] },
-  cannon: { idle: [60, 64, 68], fire: [85, 82, 80] },
+  archer: { idle: [105, 73, 57], fire: [105, 73, 57] },
+  crystal: { idle: [51, 54, 57], fire: [51, 54, 57] },
+  cannon: { idle: [51, 54, 57], fire: [72, 69, 68] },
 };
 const towerSize = (type, level, state = 'idle') => TOWER_DISPLAY[type][state][level - 1];
 // Towers anchor by their base (content bottom, y=248/256) near the
@@ -131,7 +275,7 @@ let enemies, towers, projectiles, selectedShop, selectedTower, ghost, rangeCircl
 let hudGold, hudLives, hudWave, startBtn, speedBtn;
 let pauseBtn, cardHighlights, cardParts, waveBannerImg, waveBannerText;
 let tipPanel, infoPanel, infoMsg = '', sceneRef = null, pauseMenu;
-let cellHighlight, ghostClearing, fineGrid, paused, speedMult, gameOver;
+let cellHighlight, ghostClearing, paused, speedMult, gameOver, lastGhostKey = '';
 
 function create() {
   sceneRef = this;
@@ -143,6 +287,7 @@ function create() {
   selectedShop = null; selectedTower = null;
   paused = false; speedMult = 1; gameOver = false;
 
+  initBlockedGrid(this);
   drawMap(this);
   drawHud(this);
   drawShop(this);
@@ -173,9 +318,16 @@ function create() {
     if (!selectedShop || paused) return;
     const fp = pointerFootprint(p);
     if (!fp) {
+      lastGhostKey = '';
       ghost.setVisible(false); rangeCircle.setVisible(false);
       cellHighlight.setVisible(false); ghostClearing.setVisible(false); return;
     }
+    // At 2px snap the footprint changes constantly while moving, but
+    // repeat events at the same cell (and the clearing redraw) are
+    // skipped; canPlace itself is <=729 early-exit array reads.
+    const key = `${selectedShop}:${fp.fc},${fp.fr}`;
+    if (key === lastGhostKey) return;
+    lastGhostKey = key;
     const { x, y } = footprintCenter(fp.fc, fp.fr);
     const ok = canPlace(fp.fc, fp.fr);
     cellHighlight.setPosition(x, y).setVisible(true)
@@ -210,7 +362,6 @@ function create() {
     selectedShop = null; selectTower(null); updateCardHighlights(); hideShopTip();
     ghost.setVisible(false); rangeCircle.setVisible(false);
     cellHighlight.setVisible(false); ghostClearing.setVisible(false);
-    if (fineGrid) fineGrid.setVisible(false);
   });
   updateHud();
 }
@@ -220,37 +371,14 @@ function drawMap(scene) {
   // ribbon, cave and castle in a single image (no per-tile terrain).
   scene.add.image(0, HUD_H, MAP.backgroundKey).setOrigin(0)
     .setDisplaySize(WIDTH, HEIGHT).setDepth(0);
-  // Build grid over the painting, drawn once as static Graphics (no
-  // per-frame cost). A faint footprint-sized (64px) grid is always on
-  // so placement reads as intentional; the finer CELL_SIZE grid only
-  // appears while placing a tower, keeping the map from looking like a
-  // simple grid the rest of the time. Dark line under a cream line
-  // gives a stitched-paper look visible on grass and cobbles alike.
-  const coarse = scene.add.graphics().setDepth(1);
-  for (let x = 0; x <= WIDTH; x += FOOT_PX) {
-    coarse.lineStyle(2, 0x2f4423, 0.10).lineBetween(x, HUD_H, x, HUD_H + HEIGHT);
-    coarse.lineStyle(1, 0xfff6dd, 0.18).lineBetween(x, HUD_H, x, HUD_H + HEIGHT);
-  }
-  for (let y = 0; y <= HEIGHT; y += FOOT_PX) {
-    coarse.lineStyle(2, 0x2f4423, 0.10).lineBetween(0, HUD_H + y, WIDTH, HUD_H + y);
-    coarse.lineStyle(1, 0xfff6dd, 0.18).lineBetween(0, HUD_H + y, WIDTH, HUD_H + y);
-  }
-  fineGrid = scene.add.graphics().setDepth(1).setVisible(false);
-  for (let c = 0; c <= COLS; c++) {
-    fineGrid.lineStyle(1, 0x2f4423, 0.14)
-      .lineBetween(c * CELL_SIZE, HUD_H, c * CELL_SIZE, HUD_H + HEIGHT);
-    fineGrid.lineStyle(1, 0xfff6dd, 0.22)
-      .lineBetween(c * CELL_SIZE, HUD_H, c * CELL_SIZE, HUD_H + HEIGHT);
-  }
-  for (let r = 0; r <= ROWS; r++) {
-    const y = HUD_H + r * CELL_SIZE;
-    fineGrid.lineStyle(1, 0x2f4423, 0.14).lineBetween(0, y, WIDTH, y);
-    fineGrid.lineStyle(1, 0xfff6dd, 0.22).lineBetween(0, y, WIDTH, y);
-  }
+  // No grid overlay: at 2px placement a grid would be solid fill, and
+  // even a coarse reference grid would mislead now that towers place
+  // at near-free offsets. While placing, the footprint highlight,
+  // clearing ghost and range circle show exactly where a tower lands.
 }
 
 // Opaque torn-paper patch under a placed tower, covering the tower's
-// whole 2x2 footprint (64x64) over the painted scenery, so a tower
+// whole footprint (54x54) over the painted scenery, so a tower
 // built on a painted tree/rock reads as set into a ripped-out piece
 // of the diorama instead of pasted over it with canopy showing
 // underneath. Layered torn squares in map-grass colours: darker rim,
@@ -290,7 +418,7 @@ function drawClearingShape(g, seed) {
 
 function makeClearing(scene, fc, fr) {
   const { x, y } = footprintCenter(fc, fr);
-  const g = scene.add.graphics().setPosition(x, y + 1).setDepth(10 + fr / 2);
+  const g = scene.add.graphics().setPosition(x, y + 1).setDepth(10 + fr * CELL_SIZE / 32);
   drawClearingShape(g, fc * 7.3 + fr * 13.1);
   return g;
 }
@@ -430,7 +558,7 @@ function drawShop(scene) {
       selectedShop = selectedShop === type ? null : type;
       selectTower(null);
       updateCardHighlights();
-      if (fineGrid) fineGrid.setVisible(!!selectedShop);
+      lastGhostKey = '';
       if (selectedShop) {
         ghost.setTexture(`${type}-l1-idle`)
           .setDisplaySize(towerSize(type, 1), towerSize(type, 1));
@@ -597,7 +725,7 @@ function refreshInfoPanel() {
     const def = TOWERS[selectedShop];
     addText(`Placing ${def.name}`, titleStyle);
     addText(`${def.role}. Click a free grass spot to build ($${def.cost}). Esc cancels.`, bodyStyle, 6);
-    if (infoMsg) addText(infoMsg, statusStyle, 0);
+    if (infoMsg && !infoMsg.startsWith('Placing')) addText(infoMsg, statusStyle, 0);
   } else {
     addText('Build & defend', titleStyle);
     addText('Pick a tower card, then click a grass spot. Hover a card for its role and stats. Click a placed tower to upgrade or sell it.', bodyStyle, 6);
@@ -724,10 +852,10 @@ function placeTower(scene, fc, fr) {
   // contact-shadow disc, then the tower base-anchored near the
   // bottom of its footprint so the body stays inside it.
   const clearing = makeClearing(scene, fc, fr);
-  const shadow = scene.add.ellipse(x, y + 24, 52, 15, 0x24351c, 0.38)
-    .setDepth(18 + fr / 2);
+  const shadow = scene.add.ellipse(x, y + 20, 44, 13, 0x24351c, 0.38)
+    .setDepth(18 + fr * CELL_SIZE / 32);
   const sprite = scene.add.sprite(x, y + TOWER_BASE_DY, `${selectedShop}-l1-idle`)
-    .setDisplaySize(size, size).setOrigin(0.5, TOWER_ORIGIN_Y).setDepth(20 + fr / 2);
+    .setDisplaySize(size, size).setOrigin(0.5, TOWER_ORIGIN_Y).setDepth(20 + fr * CELL_SIZE / 32);
   const tower = {
     type: selectedShop, level: 1, c: fc, r: fr, x, y,
     sprite, shadow, clearing, lastShot: 0, invested: def.cost,
@@ -736,6 +864,7 @@ function placeTower(scene, fc, fr) {
     for (let c = fc; c < fc + FOOT; c++) occupancy[r * COLS + c] = tower;
   }
   towers.push(tower);
+  lastGhostKey = ''; // occupancy changed under the ghost
   spawnFx(scene, x, y + 10, 'fx-poof', 52);
   updateHud();
   setInfo(`${def.name} placed. Click it to upgrade.`);
@@ -786,6 +915,7 @@ function sellSelected(scene) {
     }
   }
   towers = towers.filter((t) => t !== tower);
+  lastGhostKey = '';
   spawnFx(scene, tower.x, tower.y, 'fx-poof', 56);
   spawnFx(scene, tower.x, tower.y - 8, 'fx-coinburst', 48);
   tower.sprite.destroy();
