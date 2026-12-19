@@ -2,24 +2,28 @@
 // Edit numbers here to tune the game; scene.js only reads them.
 
 // Build grid. The board is 960x640 board pixels; placement snaps to
-// CELL_SIZE squares and a tower occupies a TOWER_FOOTPRINT_CELLS square
-// of them. At 2px cells a tower is a 27x27 footprint (54px, shrunk
-// ~15% from the old 64px), placeable at near-free 2px offsets so
-// towers can hug
-// path bends and clearings in the painted map instead of a coarse
-// grid. (32px cells took buildable space away: the mask dilation ate
-// the grass band between the middle and lower path runs down to one
-// tower row where the old 64px grid fit two.) Changing CELL_SIZE is
-// just this number — footprint cells, occupancy and the blocked mask
-// (generated from the background image at runtime, see MAP.mask) all
-// derive from it.
+// CELL_SIZE squares and a tower's footprint is an ellipse of them,
+// TOWER_FOOTPRINT_W_PX wide by TOWER_FOOTPRINT_H_PX tall (48x54 at
+// 2px cells: a 24x27 bounding box, corners cut away). The ellipse is
+// slightly taller than wide and rounder than the tower base, so the
+// dead corner space of the old 54px square no longer stops towers
+// hugging path bends or nesting diagonally against each other.
+// Height stays 54px so two rows still fit the grass band between
+// the middle and lower path runs. Placement is at near-free 2px
+// offsets. (32px cells took buildable space away: the mask dilation
+// ate that band down to one tower row where the old 64px grid fit
+// two.) Changing CELL_SIZE is just this number — footprint cells,
+// occupancy and the blocked mask (generated from the background
+// image at runtime, see MAP.mask) all derive from it.
 export const CELL_SIZE = 2;
 export const BOARD_WIDTH = 960;
 export const BOARD_HEIGHT = 640;
 export const COLS = BOARD_WIDTH / CELL_SIZE;   // 480
 export const ROWS = BOARD_HEIGHT / CELL_SIZE;  // 320
-export const TOWER_FOOTPRINT_PX = 54;
-export const TOWER_FOOTPRINT_CELLS = TOWER_FOOTPRINT_PX / CELL_SIZE; // 27
+export const TOWER_FOOTPRINT_W_PX = 48;
+export const TOWER_FOOTPRINT_H_PX = 54;
+export const TOWER_FOOTPRINT_W_CELLS = TOWER_FOOTPRINT_W_PX / CELL_SIZE; // 24
+export const TOWER_FOOTPRINT_H_CELLS = TOWER_FOOTPRINT_H_PX / CELL_SIZE; // 27
 export const WIDTH = BOARD_WIDTH;
 export const HEIGHT = BOARD_HEIGHT;
 
@@ -36,8 +40,8 @@ export const TOTAL_WAVES = 10;
 // stones closed, then dilated by dilatePx so footprints keep that
 // much clearance from the painted cobble edge. The grass band between
 // the middle and lower path runs is only ~118px between cobble edges;
-// two 54px tower rows (108px) fit inside it with the 2px clearance,
-// where the old 64px towers (128px) could not. Cave and
+// two 54px-tall tower rows (108px) fit inside it with the 2px
+// clearance, where the old 64px towers (128px) could not. Cave and
 // castle are hand-blocked rects (board px [x, y, w, h]) because dark
 // rock and blue roofs are not cobble-coloured. Nothing else in the
 // game is map-specific.

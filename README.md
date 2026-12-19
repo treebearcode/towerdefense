@@ -43,19 +43,23 @@ stats, next-level preview, upgrade button (up to Lv3) and sell button
 ## Build grid and maps
 
 Placement snaps to a 2px grid (480×320 over the 960×640 board) —
-nearly free placement. Each tower occupies a 27×27 block of cells, a
-54px footprint (shrunk ~15% from the old 64px), so towers can hug
-path bends and clearings in the painted map and two rows fit in the
-grass band between the middle and lower path runs again. There is no
-grid overlay; while placing, the footprint highlight, clearing ghost
-and range circle show where a tower lands.
+nearly free placement. Each tower's footprint is an ellipse 48px
+wide × 54px tall (a 24×27-cell bounding box with the corners cut
+away), slightly taller than wide and rounder than the tower base, so
+towers can hug path bends and nest diagonally against each other
+where the old 54px square's dead corners blocked them, while two
+rows still fit in the grass band between the middle and lower path
+runs. There is no grid overlay; while placing, the ellipse footprint
+highlight (white = valid, red = blocked), clearing ghost and range
+circle show exactly the ground a tower will claim.
 
 The no-build mask is generated at runtime from the map painting
 itself: cobble-colour analysis at 2px resolution, pale specks
 (flowers, mushrooms) dropped, mortar gaps closed, then dilated 2px
 so footprints keep a small clearance from the cobble edge, plus
 hand-blocked cave/castle rects. The grid is config-driven
-(`CELL_SIZE` and `TOWER_FOOTPRINT_PX` in `docs/config.js`). A new map
+(`CELL_SIZE`, `TOWER_FOOTPRINT_W_PX` and `TOWER_FOOTPRINT_H_PX`
+ in `docs/config.js`). A new map
 plugs in by supplying the same things in the `MAP` config object: a
 painted 960×640 background, enemy waypoints tuned to its path
 centreline, and mask settings (close/dilate px, hand-blocked rects).
@@ -143,3 +147,10 @@ Then open http://localhost:8000/
   hand-blocked cave/castle/pale-cobble rects) so future maps need no
   offline mask step; grid overlay removed. Duplicated 'Placing…'
   info text fixed.
+- Ellipse footprint (Dec 2026): tower footprint changed from a
+  54×54px square to a 48×54px ellipse (height kept at 54px so two
+  rows still fit the middle grass band; corners cut away so towers
+  hug path bends and nest diagonally). Placement validity, the
+  ghost highlight and occupancy all use the same precomputed
+  ellipse cell list. Map, blocked mask and torn-paper patch
+  unchanged.

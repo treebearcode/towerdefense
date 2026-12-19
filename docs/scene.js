@@ -4,7 +4,8 @@
 // enemies walk waypoints and projectiles home in on targets in update().
 
 import {
-  CELL_SIZE, COLS, ROWS, TOWER_FOOTPRINT_CELLS, WIDTH, HEIGHT,
+  CELL_SIZE, COLS, ROWS,
+  TOWER_FOOTPRINT_W_CELLS, TOWER_FOOTPRINT_H_CELLS, WIDTH, HEIGHT,
   START_GOLD, START_LIVES, TOTAL_WAVES,
   MAP, TOWERS, ENEMIES, WAVES,
   SPAWN_INTERVAL_MS, WAVE_CLEAR_BONUS,
@@ -19,11 +20,27 @@ const MUTED = '#7a6748';
 
 // Blocked/occupancy grids at CELL_SIZE resolution, flat typed arrays
 // for O(1) lookups with no per-check allocation. A tower's footprint
-// is the TOWER_FOOTPRINT_CELLS square whose top-left cell is (fc, fr);
-// placement is valid iff every footprint cell is in bounds, unblocked
+// is an ellipse (48x54px, slightly taller than wide) inside the
+// FOOT_W x FOOT_H bounding box whose top-left cell is (fc, fr);
+// placement is valid iff every ellipse cell is in bounds, unblocked
 // (painted path/cave/castle, from the generated mask) and unoccupied.
-const FOOT = TOWER_FOOTPRINT_CELLS;
-const FOOT_PX = FOOT * CELL_SIZE;
+// The cut corners are the point: towers can hug path bends and nest
+// diagonally where the old square's dead corners blocked them.
+// FOOTPRINT_OFFSETS is the precomputed [dc, dr] cell list (cell
+// centres inside the ellipse), shared by validity, occupancy
+// stamping/clearing and tower picking so all three agree exactly.
+const FOOT_W = TOWER_FOOTPRINT_W_CELLS;
+const FOOT_H = TOWER_FOOTPRINT_H_CELLS;
+const FOOT_W_PX = FOOT_W * CELL_SIZE;
+const FOOT_H_PX = FOOT_H * CELL_SIZE;
+const FOOTPRINT_OFFSETS = [];
+for (let dr = 0; dr < FOOT_H; dr++) {
+  for (let dc = 0; dc < FOOT_W; dc++) {
+    const nx = (dc + 0.5 - FOOT_W / 2) / (FOOT_W / 2);
+    const ny = (dr + 0.5 - FOOT_H / 2) / (FOOT_H / 2);
+    if (nx * nx + ny * ny <= 1) FOOTPRINT_OFFSETS.push([dc, dr]);
+  }
+}
 let blockedGrid = new Uint8Array(COLS * ROWS);
 let occupancy = new Array(COLS * ROWS).fill(null);
 
@@ -176,16 +193,14 @@ function initBlockedGrid(scene) {
   }
 }
 const footprintCenter = (fc, fr) => ({
-  x: (fc + FOOT / 2) * CELL_SIZE,
-  y: HUD_H + (fr + FOOT / 2) * CELL_SIZE,
+  x: (fc + FOOT_W / 2) * CELL_SIZE,
+  y: HUD_H + (fr + FOOT_H / 2) * CELL_SIZE,
 });
 function canPlace(fc, fr) {
-  if (fc < 0 || fr < 0 || fc + FOOT > COLS || fr + FOOT > ROWS) return false;
-  for (let r = fr; r < fr + FOOT; r++) {
-    for (let c = fc; c < fc + FOOT; c++) {
-      const i = r * COLS + c;
-      if (blockedGrid[i] || occupancy[i]) return false;
-    }
+  if (fc < 0 || fr < 0 || fc + FOOT_W > COLS || fr + FOOT_H > ROWS) return false;
+  for (const [dc, dr] of FOOTPRINT_OFFSETS) {
+    const i = (fr + dr) * COLS + fc + dc;
+    if (blockedGrid[i] || occupancy[i]) return false;
   }
   return true;
 }
@@ -194,8 +209,8 @@ function canPlace(fc, fr) {
 function pointerFootprint(p) {
   if (p.x < 0 || p.x >= WIDTH || p.y < HUD_H || p.y >= HUD_H + HEIGHT) return null;
   return {
-    fc: Math.round(p.x / CELL_SIZE - FOOT / 2),
-    fr: Math.round((p.y - HUD_H) / CELL_SIZE - FOOT / 2),
+    fc: Math.round(p.x / CELL_SIZE - FOOT_W / 2),
+    fr: Math.round((p.y - HUD_H) / CELL_SIZE - FOOT_H / 2),
   };
 }
 function towerAtPointer(p) {
@@ -240,7 +255,7 @@ const towerSize = (type, level, state = 'idle') => TOWER_DISPLAY[type][state][le
 // bottom of the build cell instead of centre-anchoring, which spilled
 // the taller crystal/cannon sprites half onto the row above.
 const TOWER_ORIGIN_Y = 248 / 256;
-const TOWER_BASE_DY = FOOT_PX / 2 - 2; // base offset below footprint centre
+const TOWER_BASE_DY = FOOT_H_PX / 2 - 2; // base offset below footprint centre
 
 export function startTowerDefense() {
   if (typeof Phaser === 'undefined') return false;
@@ -310,8 +325,9 @@ function create() {
   ghostClearing = this.add.graphics().setVisible(false).setAlpha(0.75).setDepth(87);
   rangeCircle = this.add.circle(0, 0, 150, 0x5b8c5a, 0.10)
     .setStrokeStyle(2, 0x5b8c5a, 0.75).setVisible(false).setDepth(89);
-  // Footprint highlight, shown only while placing.
-  cellHighlight = this.add.rectangle(0, 0, FOOT_PX - 4, FOOT_PX - 4, 0xffffff, 0.18)
+  // Footprint highlight, shown only while placing: the true ellipse,
+  // so the ghost shows exactly the ground the tower will claim.
+  cellHighlight = this.add.ellipse(0, 0, FOOT_W_PX, FOOT_H_PX, 0xffffff, 0.18)
     .setStrokeStyle(2, 0xffffff, 0.8).setVisible(false).setDepth(88);
 
   this.input.on('pointermove', (p) => {
@@ -324,14 +340,15 @@ function create() {
     }
     // At 2px snap the footprint changes constantly while moving, but
     // repeat events at the same cell (and the clearing redraw) are
-    // skipped; canPlace itself is <=729 early-exit array reads.
+    // skipped; canPlace itself is ~508 early-exit array reads.
     const key = `${selectedShop}:${fp.fc},${fp.fr}`;
     if (key === lastGhostKey) return;
     lastGhostKey = key;
     const { x, y } = footprintCenter(fp.fc, fp.fr);
     const ok = canPlace(fp.fc, fp.fr);
     cellHighlight.setPosition(x, y).setVisible(true)
-      .setFillStyle(ok ? 0xffffff : 0xff5555, 0.18);
+      .setFillStyle(ok ? 0xffffff : 0xff5555, 0.18)
+      .setStrokeStyle(2, ok ? 0xffffff : 0xff5555, 0.8);
     ghostClearing.clear().setPosition(x, y + 1).setVisible(ok);
     if (ok) drawClearingShape(ghostClearing, fp.fc * 7.3 + fp.fr * 13.1);
     ghost.setPosition(x, y + TOWER_BASE_DY).setVisible(true);
@@ -378,7 +395,7 @@ function drawMap(scene) {
 }
 
 // Opaque torn-paper patch under a placed tower, covering the tower's
-// whole footprint (54x54) over the painted scenery, so a tower
+// whole footprint bounding box (54x54) over the painted scenery, so a tower
 // built on a painted tree/rock reads as set into a ripped-out piece
 // of the diorama instead of pasted over it with canopy showing
 // underneath. Layered torn squares in map-grass colours: darker rim,
@@ -410,9 +427,9 @@ function drawClearingShape(g, seed) {
     edge(-half, half, -half, -half);
     g.fillStyle(color, alpha).fillPoints(pts, true);
   };
-  patch(FOOT_PX / 2 + 2, 3, 0x5c7038, 1, 5);      // darker rim / paper edge
-  patch(FOOT_PX / 2, 0, 0x93a45f, 1, 5);          // main cleared grass
-  patch(FOOT_PX / 2 - 9, 2, 0xa3b26e, 0.85, 6);   // lighter worn centre
+  patch(FOOT_H_PX / 2 + 2, 3, 0x5c7038, 1, 5);      // darker rim / paper edge
+  patch(FOOT_H_PX / 2, 0, 0x93a45f, 1, 5);          // main cleared grass
+  patch(FOOT_H_PX / 2 - 9, 2, 0xa3b26e, 0.85, 6);   // lighter worn centre
   patch(13, 8, 0x8a9a58, 0.7, 5);                 // small darker patch
 }
 
@@ -860,8 +877,8 @@ function placeTower(scene, fc, fr) {
     type: selectedShop, level: 1, c: fc, r: fr, x, y,
     sprite, shadow, clearing, lastShot: 0, invested: def.cost,
   };
-  for (let r = fr; r < fr + FOOT; r++) {
-    for (let c = fc; c < fc + FOOT; c++) occupancy[r * COLS + c] = tower;
+  for (const [dc, dr] of FOOTPRINT_OFFSETS) {
+    occupancy[(fr + dr) * COLS + fc + dc] = tower;
   }
   towers.push(tower);
   lastGhostKey = ''; // occupancy changed under the ghost
@@ -909,10 +926,9 @@ function sellSelected(scene) {
   const def = TOWERS[tower.type];
   const refund = sellRefund(tower);
   gold += refund;
-  for (let r = tower.r; r < tower.r + FOOT; r++) {
-    for (let c = tower.c; c < tower.c + FOOT; c++) {
-      if (occupancy[r * COLS + c] === tower) occupancy[r * COLS + c] = null;
-    }
+  for (const [dc, dr] of FOOTPRINT_OFFSETS) {
+    const i = (tower.r + dr) * COLS + tower.c + dc;
+    if (occupancy[i] === tower) occupancy[i] = null;
   }
   towers = towers.filter((t) => t !== tower);
   lastGhostKey = '';
